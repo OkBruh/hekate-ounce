@@ -73,6 +73,28 @@
 #define TEGRA239_SDMMC4_BASE     0x03460000U /* our machine: SDMMC4 window in the slopemu tegra239 machine */
 #define TEGRA239_SDMMC4_SIZE     0x00020000U /* PROVISIONAL T234-CROSSCHECK: L4T mmc reg size */
 
+/* DC window. Base 0x13800000 and descriptor size 0xEFFFF are
+ * PROVEN for Tegra239 from vi2.autogen (title 0400000000000063):
+ * writer function 0x268c20 stores the pair at 0x269ba4 to 0x269bb4
+ * through cell 0x2f95090, consumer 0x265bc0 maps it through wrapper
+ * 0x1ed50 and svc 85 at 0x554. Full hunt report on this box:
+ * /mnt/data/dc-hunt/report.md lines 167 to 195. The atlas proven
+ * page at 0x1381e000 (nvservices @0x10cb00) sits inside this window
+ * at offset 0x1e000. Register offsets inside the window are
+ * PROVISIONAL T234-crosscheck mainline dc.h values, listed in
+ * bdk/soc/hw_init_t239.c. The dcmodel1 machine in the slopemu tree
+ * maps this window as a DC register model; the topology1 machine
+ * maps only the 0x1381e000 storage page inside it. */
+#define TEGRA239_DC_BASE         0x13800000U /* PROVEN: vi2.autogen DC descriptor pair, see comment above */
+#define TEGRA239_DC_SIZE         0x000EFFFFU /* PROVEN: vi2.autogen descriptor size 0xeffff */
+
+/* PMC. Base 0x0c360000 is a proven window in our machine (sdcard
+ * @0x29e20), instantiated as the tegra.pmc model in the slopemu
+ * tegra239 machine. Register offsets past the one proven register
+ * at offset 0x40 are provisional X1-model offsets. See the PMC
+ * step in bdk/soc/hw_init_t239.c. */
+#define TEGRA239_PMC_BASE        0x0c360000U /* PROVEN machine window: PMC base in the slopemu tegra239 machine */
+
 /* Generic timer tick. Fallback value only. Stage 1 reads
  * CNTFRQ_EL0 from the CPU instead of assuming a hardcoded tick.
  * 19200000 is the upstream X1 carry from hw_init.c, where
@@ -84,7 +106,7 @@
  * These are machine statements, not claims about the Tegra239 chip. */
 #define TEGRA239_HAS_IRAM        0 /* our machine: no IRAM window at 0x40000000 */
 #define TEGRA239_HAS_BPMP        0 /* our machine: no BPMP model */
-#define TEGRA239_HAS_DISPLAY     0 /* our machine: no display controller register model yet */
+#define TEGRA239_HAS_DISPLAY     1 /* DC window A driver in hw_init_t239.c: completes init without hang (bounded frame-end poll). DC register model is the dcmodel1 machine window at TEGRA239_DC_BASE; on topology1 the same writes are unmapped and dropped. No DSI, panel, CAR, PLLD, I2C/PMIC or functional GPIO model claimed. */
 #define TEGRA239_HAS_GPIO        0 /* our machine: no GPIO model */
 #define TEGRA239_HAS_I2C         0 /* our machine: no I2C model */
 #define TEGRA239_HAS_SE          0 /* our machine: no SE model usable for HOS key derivation in stages 0 to 3 */

@@ -12,8 +12,9 @@
 /*
  * Stage 4 UART text menu for BOARD=tegra239, with the stage 5 ini
  * source and the stage 6 FAT payload source. This is a UART text
- * menu only. No display rendering runs in this stage, and the
- * TEGRA239_HAS_DISPLAY flag stays 0.
+ * menu only. No display rendering runs in the menu: it never
+ * writes the framebuffer. The DC driver in hw_init_t239.c owns
+ * display init and sets TEGRA239_HAS_DISPLAY to 1.
  *
  * Config source. Stage 5 reads hekate_ipl.ini as a FAT16 file
  * from the FAKECARD partition through fat_t239.c. The parser

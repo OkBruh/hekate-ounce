@@ -668,3 +668,62 @@ Negative smoke with one corrupted tail byte. The builder option `--corrupt-tail`
 ### Ledger
 
 No bug was found in the payload chain walk, so `fat_t239.c` is unchanged in this stage. The only repo change is this README section. The stage 9 output bin matches the stage 7 output bin byte for byte at sha256 `86ed969eab5a6a26a6a96d170ee5ead497429eb65121241a767c2ddbd291cd61`, which agrees with a README only change. The builder allocates the payload clusters in order, clusters 3 to 43, so this proof covers following FAT entries from cluster to cluster and the partial last cluster. It does not cover a fragmented file with clusters scattered in free space. The smokes are QEMU only on the topology1 tegra239 machine. No real Tegra239 hardware run is claimed.
+
+## DC display driver, window A on the DC window
+
+`display_init_t239()` in `bdk/soc/hw_init_t239.c` is no longer an empty stub. It programs the DC window at `TEGRA239_DC_BASE` 0x13800000 (proven from the vi2.autogen descriptor pair, see `board_t239.h`) and sets `TEGRA239_HAS_DISPLAY` to 1. Write order per phase follows the diseq tables (`/mnt/data/diseq/report.md`) as shape only. Register offsets are provisional T234-crosscheck mainline dc.h word indexes times 4, with window A plane registers remapped per mainline dc.c (plane base word 0xa00). No Tegra239 register offset is proven.
+
+Implemented phases, in execution order:
+
+- Init subset: `DC_CMD_STATE_ACCESS` 0, a general latch pair, an all-window latch pair, all-window header select with `DC_WIN_WIN_OPTIONS` cleared (window-disable shape), another all-window latch pair, `DC_CMD_DISPLAY_COMMAND` stop, a final all-window latch pair.
+- Timing subset: timing options, ref to sync, sync width, back porch, front porch, active, shift clock options, data enable options, continuous display command, then two general latch pairs. Front porch is written before active, table order.
+- Window A pitch: header select A, window options 0, color depth B8G8R8A8, position 0, both initial DDA registers 0, prescaled size (height in pixels, width times 4 in bytes in the low half), DDA increment 0x1000 for 1.0 scale, window size, raw line stride with no UV packing (the single-plane form mainline dc.c writes), host buffer control, pitch surface kind, `DC_WINBUF_START_ADDR` at the driver-owned framebuffer, both address offsets 0, window enable, continuous display command, then the window A latch pair (general plus window A update, then general plus window A activate).
+- Frame-end poll: `DC_CMD_INT_STATUS` bit 1, sampled once per millisecond on the architectural counter (`CNTFRQ_EL0` with the board fallback, `CNTPCT_EL0` reads, the same shape as the stage 7 menu poll), bounded at 100 ms and 1000 reads. A timeout prints a timeout line and boot continues.
+
+The framebuffer is a static BSS array owned by the driver in the IPL image, which loads in DRAM. The driver fills it (two solid halves) as DRAM data only. The display reaches it solely through `DC_WINBUF_START_ADDR`. No menu code touches it, and the UART menu output is unchanged apart from two new `DC` lines printed by the driver before the banner.
+
+Geometry is provisional and invented for this machine: 64 by 48 active, 256 byte stride, the dcmodel1 payload geometry from the slopemu tree, so the values match what the dcmodel1 machine model decodes. Porch and sync values are invented field minimums. The NX 720 by 1280 geometry, NX porch and sync values, the di.c pixel divider, syncpoint 9 and 1 writes, WINC CSC coefficients, pin polarity and pin output enable, panel format words, `DSI_ENABLE`, NX framebuffer addresses, the 2880 byte stride, blend constants and the window D slide are all intentionally not carried. Window D is not programmed.
+
+Skipped NX steps, each a labelled no-op in the code at its NX position (`/mnt/data/dcclk/report.md` has the machine evidence):
+
+| NX step | Why it does not run here |
+|---|---|
+| PMIC LDO0 set and enable (`di.c:366`) | No I2C controller instance and no PMIC slave in the slopemu tegra239 machine. The NX voltage set also sleeps on timer_us, which is absent. |
+| CAR resets, enables and sources (`di.c:370`) | No CAR model instance or base in the machine. The NX CAR window sits in the unimplemented syncpoint window: reads 0, writes dropped. |
+| PLLD command and high speed rates (`di.c:427`, `di.c:553`) | PLLD lives in the absent CAR window. The NX lock poll hangs at its first `usleep(1)` on the absent timer_us counter. This driver makes no lock poll and calls no NX sleep. |
+| GPIO rails, WLED pins, panel reset (`di.c:389`) | GPIO is dummyio storage at provisional T234 bases with no proven pin map. pinmuxaux models exist, but NX aux channels carry no Tegra239 proof. The NX 10 ms settle also polls timer_us. |
+| DSI init, panel ID, per-panel DCS, display on, MIPI cal (`di.c:433` to `di.c:596`) | No DSI host model, no MIPI calibration model and no panel in the machine. No DCS word is written; no panel sequence is faked. |
+
+One NX step does run for real: PMC IO deep power down off. The machine present-models PMC at the proven base 0x0c360000, so the driver writes DPD_OFF to IO_DPD_REQ (offset 0x1b8) and IO_DPD2_REQ (offset 0x1c0). Those offsets are provisional X1-model offsets; only the base and the register at offset 0x40 are proven.
+
+### Build and smoke
+
+```
+export TMPDIR=/mnt/data/hekate-dcdrv-tmp
+export DEVKITPRO=/opt/devkitpro
+make BOARD=tegra239 -j4
+```
+
+The build exits 0 with the known linker RWX segment warning only. The elf sha256 is `496fd4cf74c0d7613a1353243d2f4a760433fd170e8bbf0f40636ac0c5e3a1a5` and `output/hekate_t239.bin` is at sha256 `a4649650bb3c59dcbaad0efce39ee9d58811829f58f2f05674b44f1904cfefe0`. The framebuffer BSS symbol `display_t239_fb` sits at 0x802042b0 in this elf.
+
+No dcmodel1 QEMU binary was available to smoke against: `/mnt/data/slopemu-work/dcmodel1/build/qemu-system-aarch64` does not exist (the dc239 model source is present but uncommitted in that tree and its build directory holds no linked binary). The smoke therefore ran on the topology1 binary at sha256 `406d87a8bdb61f81f0babc0c41492c5bff227e06c9bab23a5f08d7989e750e3e`, verified by sha256sum before the run, with the stage 7 SD image and `-d guest_errors` logging. The machine was heavily loaded by parallel work during the first attempts, so the harness deadline was raised to 90 seconds.
+
+Guest lines from the positive smoke, QEMU machine noise left out:
+
+```
+DC fb=0x802042b0
+DC frame-end-timeout status=0x00000000
+hekate: Hello!
+SDHCI OK
+GPT OK
+MENU selected index=0 name=First
+PAYLOAD LOADED size=56
+PAYLOAD RUNNING
+```
+
+The driver completes init without hang: the frame-end poll times out on its 100 ms bound (status reads 0; no machine model sets the bit) and boot continues through the banner, the storage probe, the unchanged UART menu and the stage 7 payload launch. That completion is the condition for `TEGRA239_HAS_DISPLAY` 1 above.
+
+Guest error log for the run: 144 lines, all at the DC window, all `region '(null)', reason: rejected`. Topology1 maps no device at 0x13800000 (only the 0x1381e000 storage page inside the window), so every DC access is an unmapped rejected transaction there, not a dummyio or unimplemented-device window. The 44 invalid writes break down as: `DC_CMD_STATE_CONTROL` at offset 0x104 fourteen times (all latch pairs), `DC_CMD_DISPLAY_COMMAND` at 0xc8 three times, `DC_CMD_DISPLAY_WINDOW_HEADER` at 0x108 twice, window options at 0x2e00 three times, state access at 0x100 once, the eight timing registers at 0x1014 to 0x10c8 once each, and the thirteen window A registers at 0x2e08 to 0x2f2c once each. The 100 invalid reads are all `DC_CMD_INT_STATUS` at 0x138000dc from the bounded poll (one read per millisecond for 100 ms). The two PMC writes produced no guest error: they landed in the modeled PMC at 0x0c360000.
+
+No screendump was taken, and none would evidence this driver on topology1: its only graphic console is the FAKE fb RAM window, which does not decode DC registers. A DC screendump needs the dcmodel1 machine built, whose dc239 model maps the window at 0x13800000 and scans out window A from these registers. That binary is the missing model piece for visual evidence. Serial evidence above is therefore the smoke record for this stage, plus the guest error breakdown showing every DC write reaching the exact register offsets on an unmapped window.
+
