@@ -17,6 +17,10 @@
 #ifndef _MEMORY_MAP_H_
 #define _MEMORY_MAP_H_
 
+#ifdef BOARD_TEGRA239
+#include <board/tegra239/memory_map_t239.h>
+#else
+
 /* --- BIT/BCT: 0x40000000 - 0x40003000 --- */
 /* ---     IPL: 0x40008000 - 0x40028000 --- */
 #define LDR_LOAD_ADDR     0x40007000
@@ -113,5 +117,7 @@
 
 // #define EXT_PAYLOAD_ADDR    0xC0000000
 // #define RCM_PAYLOAD_ADDR    (EXT_PAYLOAD_ADDR + ALIGN(PATCHED_RELOC_SZ, 0x10))
+
+#endif /* BOARD_TEGRA239 */
 
 #endif

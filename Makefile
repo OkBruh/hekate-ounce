@@ -64,6 +64,18 @@ CUSTOMDEFINES += -DBDK_MALLOC_NO_DEFRAG -DBDK_EMUMMC_ENABLE
 CUSTOMDEFINES += -DBDK_WATCHDOG_FIQ_ENABLE -DBDK_RESTART_BL_ON_WDT
 CUSTOMDEFINES += -DGFX_INC=$(GFX_INC) -DFFCFG_INC=$(FFCFG_INC)
 
+# Board selection. Empty BOARD is the upstream T210 build, unchanged.
+# BOARD=tegra239 selects the structural Tegra239 board config under
+# bdk/board/tegra239/. Stage 0 adds the selection define only. The
+# DEVKITARM rules above stay as they are, and A64 rules arrive in
+# stage 1, so tegra239 does not build in stage 0.
+BOARD ?=
+ifeq ($(BOARD),tegra239)
+CUSTOMDEFINES += -DBOARD_TEGRA239
+else ifneq ($(BOARD),)
+$(error "Unknown BOARD '$(BOARD)'. Supported values are empty (upstream T210) and tegra239")
+endif
+
 #CUSTOMDEFINES += -DDEBUG
 
 # UART Logging: Max baudrate 12.5M.
