@@ -6,27 +6,29 @@
 
 /*
  * Stage 4 UART text menu parse for BOARD=tegra239, no display,
- * with the stage 5 ini source. Reads hekate_ipl.ini from the
- * FAKECARD FAT16 volume through fat_t239.c, parses ini style
- * sections, and prints one MENU line per payload entry on UART.
- * Selection uses the first entry of the [config] autobootlist
- * value when that value names a payload section. Without
- * autobootlist, or with an empty first entry, the first payload
- * section wins. The autoboot key is parsed and printed. It does
- * not select in this stage. The stage 4 raw config window at
- * host LBA 26624 is retired and no code reads it anymore.
+ * with the stage 5 ini source and the stage 6 FAT payload source.
+ * Reads hekate_ipl.ini from the FAKECARD FAT16 volume through
+ * fat_t239.c, parses ini style sections, and prints one MENU line
+ * per payload entry on UART. Selection uses the first entry of
+ * the [config] autobootlist value when that value names a payload
+ * section. Without autobootlist, or with an empty first entry,
+ * the first payload section wins. The autoboot key is parsed and
+ * printed. It does not select in this stage. The stage 4 raw
+ * config window at host LBA 26624 is retired and no code reads it
+ * anymore.
  *
  * Failures print MENU FAIL with a stage name and return nonzero
  * so main_t239 parks in its halt loop. The stages are
  * storage-null, bad-section, entry-name-too-long,
  * too-many-entries, no-sections, autobootlist-not-found and
- * unsupported-index. FAT read failures print FAT FAIL lines from
- * fat_t239.c and return before parsing. No-sections means no
- * payload section was parsed. The [config] section alone does
- * not count as a payload section. Unsupported-index means the
- * selected payload entry index is not 0. Only index 0 maps to
- * FAKEPAYLD in this stage, through payload_t239_load_and_jump
- * from stage 3.
+ * missing-filepath. FAT read failures print FAT FAIL lines from
+ * fat_t239.c and return before parsing or before launch.
+ * No-sections means no payload section was parsed. The [config]
+ * section alone does not count as a payload section.
+ * Missing-filepath means the selected entry carries no filepath
+ * value. Stage 6 launches the selected entry filepath file
+ * through payload_t239_load_and_jump_from_filepath. Any entry
+ * index can launch. The stage 3 raw FAKEPAYLD load is removed.
  */
 
 #include <storage/menu_t239.h>
@@ -383,9 +385,10 @@ int menu_t239_parse_and_launch(sdhci_t239_storage_t *storage)
 	uart_t239_send(menu_t239_entries[selected].name);
 	uart_t239_putc('\n');
 
-	if (selected != 0)
-		return (fail("unsupported-index"));
+	if (menu_t239_entries[selected].filepath[0] == '\0')
+		return (fail("missing-filepath"));
 
-	/* Index 0 is FAKEPAYLD in this stage. See payload_t239.h. */
-	return (payload_t239_load_and_jump(storage));
+	/* Stage 6 FAT payload file for the selected entry. */
+	return (payload_t239_load_and_jump_from_filepath(
+		storage, menu_t239_entries[selected].filepath));
 }

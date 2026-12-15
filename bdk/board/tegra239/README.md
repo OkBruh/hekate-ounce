@@ -464,3 +464,72 @@ PAYLOAD RUNNING
 Negative smoke with the ini file missing. The FAT volume holds only its volume label entry in the root directory. The guest prints the banner, SDHCI OK and GPT OK lines as above, then `MENU UART text menu, no display` and `FAT FAIL not-found`, and parks. No MENU entry lines and no payload lines appear. This is the stage 5 form of the stage 4 no sections stop, with the failure named at the FAT layer where the file lookup happens.
 
 A second negative smoke uses the same SD copy with FAKECARD left zeroed. The guest prints `FAT FAIL bpb-boot-sig` after the menu banner and parks, since a zero boot sector has no `0x55aa` signature.
+
+## Stage 6, launch the ini filepath file from FAKECARD FAT16
+
+Stage 6 launches a payload file from the same FAKECARD FAT16 volume that stage 5 reads the ini from. The file name comes from the `filepath` value of the selected ini entry. There is no fixed payload filename in this stage. The stage 3 raw FAKEPAYLD partition load that stage 4 and stage 5 launched for entry index 0 is removed, with no fallback to it. The stage 4 raw config window at host LBA 26624 was retired in stage 5 and stays retired. No code in this build reads that window, and the stage 6 smokes below keep it zero on purpose.
+
+### Files
+
+`bdk/storage/fat_t239.c` now holds one shared FAT16 file reader behind two entry points. `fat_t239_read_hekate_ipl_ini` keeps the stage 5 contract and its static 16KiB buffer. The new `fat_t239_read_file_by_path` reads a named root directory file into a caller buffer up to a caller cap, and returns the exact file size. `bdk/storage/payload_t239.c` holds the stage 6 loader. It passes the payload window at 0x80000000 and the 2MiB cap from `memory_map_t239.h` as that buffer and cap, checks the result, prints `PAYLOAD LOADED size=<n>` and jumps through the stage 3 `payload_t239_jump`. The old `payload_t239_load_and_jump` function and the `PAYLOAD_T239_PARTITION_INDEX` define are removed. GPT entry index 5 still prints in the stage 2 partition list. Nothing loads it any more.
+
+`bdk/storage/menu_t239.c` passes the selected entry filepath string to the new loader. Any entry index can launch its own file now. The stage 5 `unsupported-index` stop is removed. A selected entry with no filepath value fails with the new `MENU FAIL missing-filepath` stage and parks, after the `MENU selected` line.
+
+### FAKE name and path rule
+
+Everything in this subsection is invented FAKE layout for this machine. The volume is FAKECARD, GPT entry index 3, 4096 sectors and 2MiB, with the stage 5 BPB tuple 512/1/1/1/512. The filepath form is FAKE too. Only the base name after the last slash is used, and only in the root directory. A filepath of `/payloads/first.bin` reads the root entry `FIRST.BIN`. Directory parts of the path are ignored, not searched. The base name maps to raw 8.3 bytes by uppercasing letters, cutting the base name to its first 8 bytes and the extension to its first 3 bytes, and padding both with spaces. Allowed base name bytes are letters, digits, underscore and hyphen. A second dot, an empty base name, a trailing dot with no extension, or any other byte fails with `FAT FAIL bad-name` before any data read. A base name with no dot gets a blank extension. Long name entries are skipped, as in stage 5, so a file stored under a different short alias does not match. Two long base names that cut to the same first 8 bytes collide under this rule. That limit is deliberate in this minimal reader, and the smokes use base names that fit, `first.bin` and `second.bin`.
+
+### Bounds and failures
+
+The payload file size must fit the 2MiB payload cap, and the reader checks the directory entry size against the caller cap before any data read. A file over the cap fails with `FAT FAIL file-too-large`. The chain walk runs at most the cluster count the file size needs, at most 4096 clusters at 512 byte clusters. The seen cluster list is static BSS sized for that cap, 4096 entries, shared by the ini read with its smaller 16KiB cap. A repeated cluster fails with `FAT FAIL chain-loop`, as in stage 5. All stage 5 BPB gates, layout checks and chain failures keep their stage names and order. The only new FAT stage name is `bad-name`.
+
+The loader window check runs before the FAT read. The cap window at 0x80000000 plus 2MiB must fit inside DRAM and end at or before the IPL load address 0x80200000. Loader failures print `PAYLOAD FAIL` with a stage name of `storage-null`, `missing-filepath`, `range` or `empty`, and park without jumping. Empty means the file size is zero or the first bytes of the file, up to one sector, are all zero. FAT failures print only their `FAT FAIL` line from `fat_t239.c`, with no second line from the loader.
+
+### Smoke
+
+The FAT volumes are scratch builds, not part of the repo. The hekate tree has no FAT writer. The slopemu `make_fake_fat.py` writer refuses volumes under 16MiB, and FAKECARD is 2MiB, so that tool cannot write this volume. A small python builder using `struct` wrote it instead, with layout constants from the slopemu fatgen writer at 128278d, the same approach as stage 5. Total sectors is 4096, FAT size is 16 sectors, root starts at sector 17, data starts at sector 49, and data clusters come to 4047. The builder writes the volume label entry first, then the `HEKATE_I.INI` file entry at raw bytes `HEKATE_IINI` holding the ini text padded with comment lines to 1077 bytes, then `FIRST.BIN` and `SECOND.BIN` entries with the dummy payload bytes below.
+
+The dummy payloads are scratch builds, not part of the repo. Each is AArch64 code linked at 0x80000000. It polls UARTA at 0x03100000 for THRE, writes its string to THR, then parks in `wfi`. That park is the deliberate stop after launch. The QEMU timeout ends each run, so positive smokes exit with timeout status 124 after the payload string. The first dummy prints `PAYLOAD RUNNING` and is 56 bytes, the same size as the stage 3 dummy. The second prints `PAYLOAD RUNNING SECOND` and is 63 bytes. A distinct second string proves the selected entry file launched, not a fixed file.
+
+Each SD image is a copy of the stage 2 fake NAND image at 32MiB from `make_fake_nand.py`, with one FAT volume spliced at FAKECARD byte offset 9437184. No dummy payload is spliced into FAKEPAYLD in any stage 6 image. The FAKEPAYLD partition bytes and the retired raw window at byte 13631488 were checked all zero in each image before its run. The ini text is the stage 5 text, with `filepath=/payloads/first.bin` for `[First]` and `filepath=/payloads/second.bin` for `[Second]`. The QEMU binary is the topology1 build at 35c040b. The centralbuild `qemu-system-aarch64` file was 0 bytes when checked for this smoke, so it was not usable.
+
+```
+export DEVKITPRO=/opt/devkitpro
+export TMPDIR=/mnt/data/hekate-stage6-tmp
+make BOARD=tegra239 clean
+make BOARD=tegra239 -j4
+timeout 15 /mnt/data/slopemu-work/topology1/build/qemu-system-aarch64 -machine tegra239 -m 512 -display none -serial file:<serial log> -kernel build/hekate_t239/hekate_t239.elf -drive file=<sd copy with FAT volume spliced>,format=raw,if=sd,index=3
+```
+
+Guest lines from the positive smoke with `autobootlist=First, Second`, serial log verbatim:
+
+```
+hekate: Hello!
+SDHCI OK
+GPT partitions=6
+PART FAKEUSER first=2048 last=10239
+PART FAKESYS first=10240 last=14335
+PART FAKESAVE first=14336 last=18431
+PART FAKECARD first=18432 last=22527
+PART FAKEPRF first=22528 last=24575
+PART FAKEPAYLD first=24576 last=26623
+GPT OK
+MENU UART text menu, no display
+MENU config autoboot=1 autobootlist=First, Second
+MENU entries=2
+MENU 0 First filepath=/payloads/first.bin
+MENU 1 Second filepath=/payloads/second.bin
+MENU selected index=0 name=First
+PAYLOAD LOADED size=56
+PAYLOAD RUNNING
+```
+
+`PAYLOAD LOADED size=56` is the launch point. The size is the FAT file size of `FIRST.BIN`, not the 1048576 the stage 3 partition load printed in stage 5. `PAYLOAD RUNNING` is the payload itself, after the jump, before its `wfi` park.
+
+A second positive smoke uses the same FAT volume shape with `autobootlist=Second`. The guest prints `MENU selected index=1 name=Second`, then `PAYLOAD LOADED size=63`, then `PAYLOAD RUNNING SECOND`. Entry index 1 launches its own filepath file in this stage.
+
+Negative smokes park in the `main_t239` halt loop.
+
+- Payload file missing. The FAT volume holds the ini and `SECOND.BIN` but no `FIRST.BIN` entry. The guest prints the menu and selected lines as in the positive smoke, then `FAT FAIL not-found`. No `PAYLOAD LOADED` line and no payload string appear.
+- No filepath value. The ini `[First]` section carries no `filepath` key. The guest prints `MENU 0 First filepath=-` and `MENU selected index=0 name=First`, then `MENU FAIL missing-filepath`. No FAT payload read and no payload line follow.
+- Ini file missing, stage 5 regression. The FAT volume holds only its volume label entry and the payload files, with no ini entry. The guest prints `MENU UART text menu, no display` and then `FAT FAIL not-found`, and parks before parsing, as in stage 5.

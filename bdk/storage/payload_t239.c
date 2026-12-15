@@ -7,28 +7,29 @@
  */
 
 /*
- * Stage 3 payload load for BOARD=tegra239. Reads GPT entry index 5,
- * FAKEPAYLD in the stage 2 fake image, through the stage 2 GPT and
- * SDHCI code, and copies its first bytes to the payload window at
- * DRAM base. The copy length is the smaller of the partition size
- * and the stage 3 cap PAYLOAD_T239_MAX_SIZE. A partition has no
- * payload size field, so the partition size is the loaded size.
- * The load is bounded in both directions. It never reads past the
- * partition end and never writes past the cap, the DRAM top or the
- * IPL load address.
+ * Stage 6 payload load for BOARD=tegra239. Reads the FAT16 file
+ * named by the selected ini entry filepath value from FAKECARD,
+ * through fat_t239.c, and copies its exact file bytes to the
+ * payload window at DRAM base. The stage 3 raw FAKEPAYLD
+ * partition load is removed and no fallback to it remains. The
+ * copy length is the file size from the FAT directory entry. It
+ * is bounded by the stage 3 cap PAYLOAD_T239_MAX_SIZE, 2MiB, the
+ * DRAM top and the IPL load address.
  *
  * Checks print PAYLOAD FAIL with a stage name and return nonzero
- * without jumping. The stages in order are storage-null, partition,
- * range, read and empty. Empty means the first loaded sector is all
- * zero bytes. A valid AArch64 payload cannot start with a zero
- * sector, and a zeroed FAKEPAYLD is the stage 3 negative smoke.
- * Only a loaded, nonempty payload prints PAYLOAD LOADED size=<n>
- * and jumps through payload_t239_jump in bootloader/start_a64.S.
+ * without jumping. The stages are storage-null, missing-filepath,
+ * range and empty. Empty means the file size is zero or the
+ * first bytes of the file, up to one 512 byte sector, are all
+ * zero. FAT read failures print FAT FAIL lines from fat_t239.c
+ * and return nonzero here without a second line. Only a loaded,
+ * nonempty payload prints PAYLOAD LOADED size=<n> and jumps
+ * through payload_t239_jump in bootloader/start_a64.S. The jump
+ * never returns, so there is no line after it from this file.
  * See payload_t239.h for the entry contract.
  */
 
 #include <storage/payload_t239.h>
-#include <storage/gpt_t239.h>
+#include <storage/fat_t239.h>
 #include <soc/hw_init_t239.h>
 
 static void print_dec64(u64 value)
@@ -62,64 +63,55 @@ static int fail(const char *stage)
 	return -1;
 }
 
-int payload_t239_load_and_jump(sdhci_t239_storage_t *storage)
+int payload_t239_load_and_jump_from_filepath(sdhci_t239_storage_t *storage,
+					     const char *filepath)
 {
-	u64 first_lba = 0;
-	u64 last_lba = 0;
-	u64 partition_bytes;
-	u64 loaded;
-	u32 loaded_sectors;
-	u8 *dest = (u8 *)(uptr)PAYLOAD_T239_ENTRY_ADDR;
+	u32 loaded = 0;
+	u32 check_len;
 	u32 i;
-	int first_sector_nonempty = 0;
+	int first_bytes_nonempty = 0;
+	u8 *dest = (u8 *)(uptr)PAYLOAD_T239_ENTRY_ADDR;
 
 	if (storage == NULL)
 		return fail("storage-null");
-
-	if (gpt_t239_get_partition(storage, PAYLOAD_T239_PARTITION_INDEX, &first_lba, &last_lba) != 0)
-		return fail("partition");
+	if (filepath == NULL || filepath[0] == '\0')
+		return fail("missing-filepath");
 
 	/*
-	 * Range checks before any read. The SDHCI read API takes a
-	 * u32 sector, so the whole partition must fit that type.
-	 * The payload window must fit inside DRAM. With the stage 3
-	 * cap the window ends at TEGRA239_IPL_LOAD_ADDR, which the
-	 * DRAM check and the cap together already bound.
+	 * Window check before any read. The FAT reader enforces the
+	 * cap against the file size and never writes past dest_max
+	 * bytes. The cap window must also fit inside DRAM and end
+	 * at or before the IPL load address, as in stage 3.
 	 */
-	if (first_lba == 0 || last_lba < first_lba || last_lba > 0xFFFFFFFFULL)
-		return fail("range");
-
-	partition_bytes = (last_lba - first_lba + 1ULL) * (u64)SDHCI_T239_BLOCKSIZE;
-	loaded = partition_bytes > (u64)PAYLOAD_T239_MAX_SIZE ? (u64)PAYLOAD_T239_MAX_SIZE : partition_bytes;
-	if (loaded == 0)
-		return fail("range");
 	if ((u64)PAYLOAD_T239_ENTRY_ADDR < (u64)TEGRA239_DRAM_BASE ||
-	    (u64)PAYLOAD_T239_ENTRY_ADDR + loaded > (u64)TEGRA239_DRAM_END)
+	    (u64)PAYLOAD_T239_ENTRY_ADDR + (u64)PAYLOAD_T239_MAX_SIZE > (u64)TEGRA239_DRAM_END ||
+	    (u64)PAYLOAD_T239_ENTRY_ADDR + (u64)PAYLOAD_T239_MAX_SIZE > (u64)TEGRA239_IPL_LOAD_ADDR)
 		return fail("range");
 
-	/* Both sizes are whole sectors. The partition size is a
-	 * sector multiple by construction and the cap is one too. */
-	loaded_sectors = (u32)(loaded / SDHCI_T239_BLOCKSIZE);
+	if (fat_t239_read_file_by_path(storage, filepath, dest,
+				       PAYLOAD_T239_MAX_SIZE, &loaded) != 0)
+		return -1;
 
-	if (sdhci_t239_storage_read(storage, (u32)first_lba, loaded_sectors, dest) != 0)
-		return fail("read");
+	if (loaded == 0)
+		return fail("empty");
 
-	for (i = 0; i < SDHCI_T239_BLOCKSIZE; i++)
+	check_len = loaded > (u32)SDHCI_T239_BLOCKSIZE ? (u32)SDHCI_T239_BLOCKSIZE : loaded;
+	for (i = 0; i < check_len; i++)
 	{
 		if (dest[i] != 0)
 		{
-			first_sector_nonempty = 1;
+			first_bytes_nonempty = 1;
 			break;
 		}
 	}
-	if (!first_sector_nonempty)
+	if (!first_bytes_nonempty)
 		return fail("empty");
 
 	uart_t239_send("PAYLOAD LOADED size=");
 	print_dec64(loaded);
 	uart_t239_putc('\n');
 
-	payload_t239_jump(PAYLOAD_T239_ENTRY_ADDR, (u32)loaded);
+	payload_t239_jump(PAYLOAD_T239_ENTRY_ADDR, loaded);
 
 	/* Unreachable. payload_t239_jump is noreturn and parks. */
 	while (true)
