@@ -37,6 +37,12 @@ VPATH := ./bootloader/ ./bdk/soc/ ./bdk/storage/
 # that header. bootloader/link_t239.ld consumes the symbol passed here.
 TEGRA239_IPL_LOAD_ADDR ?= 0x80200000
 
+# Stage 3 payload entry from memory_map_t239.h TEGRA239_PAYLOAD_LOAD_ADDR,
+# which is DRAM_START at 0x80000000. start_a64.S branches to this symbol
+# from the EL3 payload entry handler, so the value must stay in step with
+# that header and with PAYLOAD_T239_ENTRY_ADDR in payload_t239.h.
+TEGRA239_PAYLOAD_ENTRY_ADDR ?= 0x80000000
+
 A64_WARNINGS := -Wall -Wsign-compare -Wtype-limits -Wno-array-bounds -Wno-stringop-overread -Wno-stringop-overflow
 A64_ARCH     := -march=armv8-a -mtune=generic $(A64_WARNINGS)
 # -fno-tree-vectorize is required. Entry drops to EL1 with FP and SIMD
@@ -44,11 +50,12 @@ A64_ARCH     := -march=armv8-a -mtune=generic $(A64_WARNINGS)
 # undefined instruction on its first vector operation. First hit was
 # the GUID zero check in gpt_t239.c at 0x80200850 in the stage 2 smoke.
 A64_CFLAGS   := $(A64_ARCH) -O2 -g -gdwarf-4 -nostdlib -ffreestanding -ffunction-sections -fdata-sections -fomit-frame-pointer -fno-inline -fno-tree-vectorize -std=gnu11 -DBOARD_TEGRA239
-A64_LDFLAGS  := $(A64_ARCH) -nostdlib -nostartfiles -ffreestanding -Wl,--gc-sections -Xlinker --defsym=TEGRA239_IPL_LOAD_ADDR=$(TEGRA239_IPL_LOAD_ADDR)
+A64_LDFLAGS  := $(A64_ARCH) -nostdlib -nostartfiles -ffreestanding -Wl,--gc-sections -Xlinker --defsym=TEGRA239_IPL_LOAD_ADDR=$(TEGRA239_IPL_LOAD_ADDR) -Xlinker --defsym=payload_t239_entry_abs=$(TEGRA239_PAYLOAD_ENTRY_ADDR)
 
-# Stage 1 object subset plus the stage 2 SDHCI backend and GPT probe.
+# Stage 1 object subset plus the stage 2 SDHCI backend and GPT probe,
+# plus the stage 3 payload loader.
 # See bdk/board/tegra239/README.md stage 1 section.
-OBJS_T239 = start_a64.o main_t239.o hw_init_t239.o sdhci_t239.o gpt_t239.o
+OBJS_T239 = start_a64.o main_t239.o hw_init_t239.o sdhci_t239.o gpt_t239.o payload_t239.o
 OBJS_T239 := $(addprefix $(BUILDTDIR_T239)/, $(OBJS_T239))
 
 .PHONY: all clean

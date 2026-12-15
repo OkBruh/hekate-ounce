@@ -16,9 +16,11 @@
 
 /*
  * Stage 1 main for BOARD=tegra239, with the stage 2 storage probe
- * added after the banner. Trimmed descendant of ipl_main() in
- * bootloader/main.c. The sequence keeps the upstream shape in short form.
- * Hardware init, heap init, one banner print, storage probe, then halt.
+ * and the stage 3 payload launch added after the banner. Trimmed
+ * descendant of ipl_main() in bootloader/main.c. The sequence keeps
+ * the upstream shape in short form. Hardware init, heap init, one
+ * banner print, storage probe, payload launch when the probe passes
+ * and the GPT is good, then halt.
  *
  * Display, battery, LP0, Minerva, Nyx and menu steps from
  * ipl_main do not run. Their objects stay out of the build.
@@ -30,6 +32,7 @@
 #include <soc/hw_init_t239.h>
 #include <soc/sdhci_t239.h>
 #include <storage/gpt_t239.h>
+#include <storage/payload_t239.h>
 
 /*
  * Minimal stage 1 heap. Static arena in BSS, bump allocation only.
@@ -84,8 +87,10 @@ void main_t239(void)
 	/*
 	 * Stage 2 storage probe. Init SDMMC4 through the polled PIO
 	 * backend, read the GPT head and print the used partitions.
-	 * A failure prints its stage name here or in gpt_t239.c and
-	 * still falls into the halt loop below.
+	 * Stage 3 runs next, only after the GPT check passes. It loads
+	 * FAKEPAYLD and jumps to it on success. Any failure prints its
+	 * stage name here, in gpt_t239.c or in payload_t239.c and still
+	 * falls into the halt loop below without jumping.
 	 */
 	{
 		static sdhci_t239_storage_t storage;
@@ -97,7 +102,8 @@ void main_t239(void)
 		else
 		{
 			uart_t239_send("SDHCI OK\n");
-			(void)gpt_t239_print(&storage);
+			if (gpt_t239_print(&storage) == 0)
+				(void)payload_t239_load_and_jump(&storage);
 		}
 	}
 

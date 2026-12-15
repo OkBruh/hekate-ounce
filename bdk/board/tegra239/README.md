@@ -172,3 +172,65 @@ PART FAKEPRF first=22528 last=24575
 PART FAKEPAYLD first=24576 last=26623
 GPT OK
 ```
+
+## Stage 3, load FAKEPAYLD and jump to the payload
+
+Stage 3 runs only after the stage 2 GPT check passes. It loads the FAKEPAYLD partition into DRAM and jumps to the first loaded byte. Storage reads stay read only, and no deinit step runs before the jump.
+
+### Loader
+
+`bdk/storage/gpt_t239.c` now shares one parse between the stage 2 print path and a new accessor, `gpt_t239_get_partition`. The accessor takes a 0-based GPT entry index. It prints nothing on success and uses the same GPT FAIL stage names as the print path on a parse failure. The loader in `bdk/storage/payload_t239.c` uses index 5. That entry is FAKEPAYLD in the fake image.
+
+The loaded size is the smaller of the partition size and the stage 3 cap. The partition has no payload size field, so the partition size from its first and last LBA is the size the loader can check. The cap is `TEGRA239_PAYLOAD_MAX_SIZE` in `memory_map_t239.h`, 0x200000 bytes. The load address is `TEGRA239_PAYLOAD_LOAD_ADDR` in the same header, DRAM_START at 0x80000000. The maximum window ends at 0x80200000, which is `TEGRA239_IPL_LOAD_ADDR`, so the window cannot overlap the running IPL or the heap window above it. The loader also checks that the partition LBAs fit the u32 sector API in `sdhci_t239.c` and that the window fits inside DRAM. The stage 2 read API issues one CMD17 per sector.
+
+Failures print `PAYLOAD FAIL` with a stage name and return to the halt loop in `main_t239` without jumping. The stages are storage-null, partition, range, read and empty. Empty means the first loaded sector reads back as all zero bytes. Only a successful load of a nonempty first sector prints `PAYLOAD LOADED size=<n>` and jumps.
+
+`tegra239.mk` adds `payload_t239.o` and passes a second linker symbol, `payload_t239_entry_abs`, set to 0x80000000. That symbol matches the payload load address in `memory_map_t239.h`. The EL3 handler in `start_a64.S` branches to it.
+
+### Entry contract
+
+This contract is QEMU only and invented for this machine. No hardware claim follows from it.
+
+- Entry address is 0x80000000, the first loaded byte.
+- The payload runs at EL3.
+- DAIF is masked, all four bits.
+- x0 to x30 are zero. x0 is 0 in particular. There is no boot argument, device tree pointer or config pointer in a register.
+- No stage enables address translation, so entry inherits the translation state the harness left.
+- The EL3 handler sets no stack pointer. The SP at entry is whatever EL3 entry left, and a payload that needs a stack installs its own. The dummy smoke payload below uses no stack.
+- Nothing else is cleaned up. The SDHCI controller, the UART and the dropped core state stay as the loader left them. The non-primary cores stay parked from stage 1 entry.
+
+Reaching EL3 takes one detour. Stage 1 drops the boot core from EL3 to EL1 before `main_t239` runs, so the loader itself runs at EL1. `payload_t239_jump` in `start_a64.S` cleans the data cache to the point of coherency and invalidates the instruction cache for the loaded range, masks DAIF, and issues `smc #0`. The SMC traps to EL3 at the vector table the EL3 entry path installs in `VBAR_EL3` before the stage 1 drop. The handler zeroes x0 to x30, masks DAIF again, executes `isb`, and branches to 0x80000000. The vector install assumes the proven EL3 harness entry from stage 1. The EL2 and EL1 entry paths in `start_a64.S` set no `VBAR_EL3`.
+
+Upstream Hekate does not do any of this. Its `_launch_payload` in `bootloader/main.c` reads a payload file from SD, rejects files over 0x30000 bytes, copies the file to EXT_PAYLOAD_ADDR at 0xC0000000 in DRAM, appends relocator metadata for an IRAM entry at 0x40010000 with an IRAM stack at 0x40007000, calls `hw_deinit`, and then calls a function pointer at the payload address directly. `hw_deinit` in `bdk/soc/hw_init.c` scales the BPMP clock down and disables the BPMP MMU and cache. There is no SMC, no EL3 entry and no zeroed register contract in that path. None of it carries to this machine. Our machine has no BPMP model and no IRAM window, and the 512MiB DRAM floor ends at 0xA0000000, so 0xC0000000 does not exist here. Stage 3 payloads are raw partition bytes in DRAM, not files capped to fit IRAM.
+
+### Dummy payload and smoke
+
+The smoke payload is a scratch build, not part of the repo. It is 56 bytes of AArch64 code linked at 0x80000000. It polls UARTA at 0x03100000 for THRE at LSR offset 0x14, the shift 2 form from stage 1, writes `PAYLOAD RUNNING\n` to THR at offset 0, then parks in `wfi`. The SD image is a copy of the stage 2 fake image with those 56 bytes spliced at the FAKEPAYLD offset, byte 12582912 from first LBA 24576. The rest of the 1MiB partition stays zero padding from the image tool, so the loader prints the partition capped size, 1048576, not 56.
+
+```
+export DEVKITPRO=/opt/devkitpro
+make BOARD=tegra239 clean
+make BOARD=tegra239 -j4
+timeout 30 /mnt/data/slopemu-work/centralbuild/build/qemu-system-aarch64 -machine tegra239 -m 512 -display none -serial stdio -kernel build/hekate_t239/hekate_t239.elf -drive file=<sd copy with payload spliced>,format=raw,if=sd,index=3
+```
+
+Guest lines from that smoke, QEMU machine noise left out:
+
+```
+hekate: Hello!
+SDHCI OK
+GPT partitions=6
+PART FAKEUSER first=2048 last=10239
+PART FAKESYS first=10240 last=14335
+PART FAKESAVE first=14336 last=18431
+PART FAKECARD first=18432 last=22527
+PART FAKEPRF first=22528 last=24575
+PART FAKEPAYLD first=24576 last=26623
+GPT OK
+PAYLOAD LOADED size=1048576
+PAYLOAD RUNNING
+```
+
+The negative smoke uses the same SD copy with the whole FAKEPAYLD partition zeroed again. The guest prints the banner, SDHCI OK and GPT OK lines as above, then `PAYLOAD FAIL empty`, and parks in the `main_t239` halt loop. No `PAYLOAD LOADED` line and no `PAYLOAD RUNNING` line appear, and the timeout ends the run. A stage 2 image with no payload spliced in behaves the same way, since FAKEPAYLD is zero filled there. That is the stage 3 behaviour replacing the stage 2 halt after GPT OK.
+
+The `PAYLOAD RUNNING` line also proves the SMC path ran. `payload_t239_jump` parks at EL1 if the SMC ever came back, and the only branch to 0x80000000 is in the EL3 handler, so a direct EL1 call never happens in this build.
