@@ -53,9 +53,10 @@ A64_CFLAGS   := $(A64_ARCH) -O2 -g -gdwarf-4 -nostdlib -ffreestanding -ffunction
 A64_LDFLAGS  := $(A64_ARCH) -nostdlib -nostartfiles -ffreestanding -Wl,--gc-sections -Xlinker --defsym=TEGRA239_IPL_LOAD_ADDR=$(TEGRA239_IPL_LOAD_ADDR) -Xlinker --defsym=payload_t239_entry_abs=$(TEGRA239_PAYLOAD_ENTRY_ADDR)
 
 # Stage 1 object subset plus the stage 2 SDHCI backend and GPT probe,
-# plus the stage 3 payload loader and the stage 4 UART text menu.
+# plus the stage 3 payload loader, the stage 4 UART text menu and the
+# stage 5 FAT16 ini reader.
 # See bdk/board/tegra239/README.md stage 1 section.
-OBJS_T239 = start_a64.o main_t239.o hw_init_t239.o sdhci_t239.o gpt_t239.o payload_t239.o menu_t239.o
+OBJS_T239 = start_a64.o main_t239.o hw_init_t239.o sdhci_t239.o gpt_t239.o payload_t239.o menu_t239.o fat_t239.o
 OBJS_T239 := $(addprefix $(BUILDTDIR_T239)/, $(OBJS_T239))
 
 .PHONY: all clean

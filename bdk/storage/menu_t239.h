@@ -10,19 +10,18 @@
 #include <soc/sdhci_t239.h>
 
 /*
- * Stage 4 UART text menu for BOARD=tegra239. This is a UART text
- * menu only. No display rendering runs in this stage, and the
- * TEGRA239_HAS_DISPLAY flag stays 0.
+ * Stage 4 UART text menu for BOARD=tegra239, with the stage 5 ini
+ * source. This is a UART text menu only. No display rendering
+ * runs in this stage, and the TEGRA239_HAS_DISPLAY flag stays 0.
  *
- * Config source. There is no FAT driver in the t239 build yet, so
- * this stage does not read bootloader/hekate_ipl.ini from a
- * filesystem. It reads a raw config window through the stage 2
- * SDHCI sector reads. The window is FAKE layout, invented for this
- * machine. It starts at host LBA 26624, the sector right after
- * FAKEPAYLD last LBA 26623 in the 1MiB FAKEPAYLD fake image from
- * stage 2 and stage 3. The window is 8 sectors, 4096 bytes. The
- * text in the window must contain a NUL terminator byte. Text
- * after the first NUL is ignored.
+ * Config source. Stage 5 reads hekate_ipl.ini as a FAT16 file
+ * from the FAKECARD partition through fat_t239.c. The parser
+ * works on the exact file bytes and length the FAT reader
+ * returns. There is no raw window fallback. The stage 4 raw
+ * window at host LBA 26624, 8 sectors after FAKEPAYLD, is
+ * retired. Nothing in this build reads that window anymore.
+ * FAT failures print FAT FAIL lines from fat_t239.c. A missing
+ * ini file fails there with FAT FAIL not-found before parsing.
  *
  * Selection. The [config] section may carry autoboot and
  * autobootlist keys. If autobootlist has a first entry, that name
@@ -32,10 +31,7 @@
  * MENU FAIL unsupported-index and parks. The filepath value in a
  * payload section is printed only in this stage. It is not opened.
  */
-#define MENU_T239_CONFIG_FIRST_LBA 26624U
-#define MENU_T239_CONFIG_SECTORS   8U
-#define MENU_T239_CONFIG_BYTES     (MENU_T239_CONFIG_SECTORS * SDHCI_T239_BLOCKSIZE)
-#define MENU_T239_MAX_ENTRIES      16U
+#define MENU_T239_MAX_ENTRIES 16U
 
 int menu_t239_parse_and_launch(sdhci_t239_storage_t *storage);
 

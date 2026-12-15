@@ -5,29 +5,32 @@
  */
 
 /*
- * Stage 4 UART text menu parse for BOARD=tegra239, no display.
- * Reads the FAKE raw config window at MENU_T239_CONFIG_FIRST_LBA
- * through the stage 2 SDHCI reads, parses ini style sections, and
- * prints one MENU line per payload entry on UART. Selection uses
- * the first entry of the [config] autobootlist value when that
- * value names a payload section. Without autobootlist, or with an
- * empty first entry, the first payload section wins. The autoboot
- * key is parsed and printed. It does not select in this stage.
+ * Stage 4 UART text menu parse for BOARD=tegra239, no display,
+ * with the stage 5 ini source. Reads hekate_ipl.ini from the
+ * FAKECARD FAT16 volume through fat_t239.c, parses ini style
+ * sections, and prints one MENU line per payload entry on UART.
+ * Selection uses the first entry of the [config] autobootlist
+ * value when that value names a payload section. Without
+ * autobootlist, or with an empty first entry, the first payload
+ * section wins. The autoboot key is parsed and printed. It does
+ * not select in this stage. The stage 4 raw config window at
+ * host LBA 26624 is retired and no code reads it anymore.
  *
  * Failures print MENU FAIL with a stage name and return nonzero
  * so main_t239 parks in its halt loop. The stages are
- * storage-null, read-config, missing-terminator, bad-section,
- * entry-name-too-long, too-many-entries, no-sections,
- * autobootlist-not-found and unsupported-index.
- * Missing-terminator means no NUL byte exists in the 8 sector
- * window. No-sections means no payload section was parsed. The
- * [config] section alone does not count as a payload section.
- * Unsupported-index means the selected payload entry index is
- * not 0. Only index 0 maps to FAKEPAYLD in this stage, through
- * payload_t239_load_and_jump from stage 3.
+ * storage-null, bad-section, entry-name-too-long,
+ * too-many-entries, no-sections, autobootlist-not-found and
+ * unsupported-index. FAT read failures print FAT FAIL lines from
+ * fat_t239.c and return before parsing. No-sections means no
+ * payload section was parsed. The [config] section alone does
+ * not count as a payload section. Unsupported-index means the
+ * selected payload entry index is not 0. Only index 0 maps to
+ * FAKEPAYLD in this stage, through payload_t239_load_and_jump
+ * from stage 3.
  */
 
 #include <storage/menu_t239.h>
+#include <storage/fat_t239.h>
 #include <storage/payload_t239.h>
 #include <soc/hw_init_t239.h>
 
@@ -41,7 +44,6 @@ struct menu_t239_entry
 	char filepath[MENU_T239_FILEPATH_MAX + 1U];
 };
 
-static __attribute__((aligned(8))) u8 menu_t239_config_buf[MENU_T239_CONFIG_BYTES];
 static struct menu_t239_entry menu_t239_entries[MENU_T239_MAX_ENTRIES];
 static char menu_t239_autoboot[MENU_T239_CONFIG_VALUE_MAX + 1U];
 static char menu_t239_autobootlist[MENU_T239_CONFIG_VALUE_MAX + 1U];
@@ -151,52 +153,52 @@ static void clear_entries(void)
 }
 
 /*
- * Parse buf[0..term_len) as ini text. On success stores the
- * payload entry count in *entry_count_out and returns 0.
- * On failure prints MENU FAIL and returns nonzero.
+ * Parse buf[0..len) as ini text. On success stores the payload
+ * entry count in *entry_count_out and returns 0. On failure
+ * prints MENU FAIL and returns nonzero.
  */
-static int parse_ini(u32 term_len, u32 *entry_count_out)
+static int parse_ini(const u8 *buf, u32 len, u32 *entry_count_out)
 {
 	u32 pos = 0;
 	u32 entry_count = 0;
 	int in_config = 0;
 	s32 current_entry = -1;
 
-	while (pos < term_len)
+	while (pos < len)
 	{
 		u32 line_start = pos;
 		u32 line_end;
 
-		while (pos < term_len && menu_t239_config_buf[pos] != (u8)'\n')
+		while (pos < len && buf[pos] != (u8)'\n')
 			pos++;
 		line_end = pos;
-		if (pos < term_len)
+		if (pos < len)
 			pos++;
 
-		trim_range(menu_t239_config_buf, &line_start, &line_end);
+		trim_range(buf, &line_start, &line_end);
 		if (line_start >= line_end)
 			continue;
-		if (menu_t239_config_buf[line_start] == (u8)';' ||
-		    menu_t239_config_buf[line_start] == (u8)'#')
+		if (buf[line_start] == (u8)';' ||
+		    buf[line_start] == (u8)'#')
 			continue;
 
-		if (menu_t239_config_buf[line_start] == (u8)'[')
+		if (buf[line_start] == (u8)'[')
 		{
 			u32 close = line_start + 1U;
 			u32 name_start;
 			u32 name_end;
 
-			while (close < line_end && menu_t239_config_buf[close] != (u8)']')
+			while (close < line_end && buf[close] != (u8)']')
 				close++;
 			if (close >= line_end)
 				return (fail("bad-section"));
 			name_start = line_start + 1U;
 			name_end = close;
-			trim_range(menu_t239_config_buf, &name_start, &name_end);
+			trim_range(buf, &name_start, &name_end);
 			if (name_start >= name_end)
 				return (fail("bad-section"));
 
-			if (cstr_equals_range("config", menu_t239_config_buf, name_start, name_end))
+			if (cstr_equals_range("config", buf, name_start, name_end))
 			{
 				in_config = 1;
 				current_entry = -1;
@@ -209,7 +211,7 @@ static int parse_ini(u32 term_len, u32 *entry_count_out)
 					return (fail("too-many-entries"));
 				copy_range(menu_t239_entries[entry_count].name,
 					   sizeof(menu_t239_entries[entry_count].name),
-					   menu_t239_config_buf, name_start, name_end);
+					   buf, name_start, name_end);
 				menu_t239_entries[entry_count].filepath[0] = '\0';
 				current_entry = (s32)entry_count;
 				entry_count++;
@@ -225,7 +227,7 @@ static int parse_ini(u32 term_len, u32 *entry_count_out)
 			u32 val_start;
 			u32 val_end;
 
-			while (eq < line_end && menu_t239_config_buf[eq] != (u8)'=')
+			while (eq < line_end && buf[eq] != (u8)'=')
 				eq++;
 			if (eq >= line_end)
 				continue;
@@ -233,27 +235,27 @@ static int parse_ini(u32 term_len, u32 *entry_count_out)
 			key_end = eq;
 			val_start = eq + 1U;
 			val_end = line_end;
-			trim_range(menu_t239_config_buf, &key_start, &key_end);
-			trim_range(menu_t239_config_buf, &val_start, &val_end);
+			trim_range(buf, &key_start, &key_end);
+			trim_range(buf, &val_start, &val_end);
 			if (key_start >= key_end)
 				continue;
 
 			if (in_config)
 			{
-				if (cstr_equals_range("autoboot", menu_t239_config_buf, key_start, key_end))
+				if (cstr_equals_range("autoboot", buf, key_start, key_end))
 					copy_range(menu_t239_autoboot, sizeof(menu_t239_autoboot),
-						   menu_t239_config_buf, val_start, val_end);
-				else if (cstr_equals_range("autobootlist", menu_t239_config_buf, key_start, key_end) ||
-					 cstr_equals_range("autoboot_list", menu_t239_config_buf, key_start, key_end))
+						   buf, val_start, val_end);
+				else if (cstr_equals_range("autobootlist", buf, key_start, key_end) ||
+					 cstr_equals_range("autoboot_list", buf, key_start, key_end))
 					copy_range(menu_t239_autobootlist, sizeof(menu_t239_autobootlist),
-						   menu_t239_config_buf, val_start, val_end);
+						   buf, val_start, val_end);
 			}
 			else if (current_entry >= 0)
 			{
-				if (cstr_equals_range("filepath", menu_t239_config_buf, key_start, key_end))
+				if (cstr_equals_range("filepath", buf, key_start, key_end))
 					copy_range(menu_t239_entries[current_entry].filepath,
 						   sizeof(menu_t239_entries[current_entry].filepath),
-						   menu_t239_config_buf, val_start, val_end);
+						   buf, val_start, val_end);
 			}
 		}
 	}
@@ -299,11 +301,11 @@ static void print_menu_entries(u32 entry_count)
 
 int menu_t239_parse_and_launch(sdhci_t239_storage_t *storage)
 {
-	u32 term_len = MENU_T239_CONFIG_BYTES;
+	const u8 *ini_buf = NULL;
+	u32 ini_len = 0;
 	u32 entry_count = 0;
 	u32 selected = 0;
 	u32 i;
-	int have_terminator = 0;
 
 	uart_t239_send("MENU UART text menu, no display\n");
 
@@ -312,23 +314,13 @@ int menu_t239_parse_and_launch(sdhci_t239_storage_t *storage)
 
 	clear_entries();
 
-	if (sdhci_t239_storage_read(storage, MENU_T239_CONFIG_FIRST_LBA,
-				    MENU_T239_CONFIG_SECTORS, menu_t239_config_buf) != 0)
-		return (fail("read-config"));
+	/* Stage 5 ini source. FAT failures already printed FAT FAIL. */
+	if (fat_t239_read_hekate_ipl_ini(storage, &ini_buf, &ini_len) != 0)
+		return (-1);
+	if (ini_buf == NULL)
+		ini_len = 0;
 
-	for (i = 0; i < MENU_T239_CONFIG_BYTES; i++)
-	{
-		if (menu_t239_config_buf[i] == 0)
-		{
-			term_len = i;
-			have_terminator = 1;
-			break;
-		}
-	}
-	if (!have_terminator)
-		return (fail("missing-terminator"));
-
-	if (parse_ini(term_len, &entry_count) != 0)
+	if (parse_ini(ini_buf, ini_len, &entry_count) != 0)
 		return (-1);
 
 	if (entry_count == 0)
