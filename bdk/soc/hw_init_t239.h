@@ -35,6 +35,7 @@ void display_init_t239(void);
 
 /* Minimal polled UART on the board header UARTA base. See hw_init_t239.c. */
 void uart_t239_init(u32 baud);
+void uart_t239_putc(char c);
 void uart_t239_send(const char *str);
 
 #endif

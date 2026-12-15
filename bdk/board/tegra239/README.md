@@ -118,3 +118,57 @@ Serial output is exactly one string, 15 bytes, "hekate: Hello!\n". The string co
 - UART divisor and clock proof. Stage 1 depends on QEMU serial_mm ignoring baud.
 - Timer backend. Stage 1 needs no timing calls. A later stage that needs delays must read CNTFRQ_EL0 instead of the upstream 19.2MHz assumption.
 - Upstream heap.c and uart.c return in a later stage once their gfx and clock dependencies have t239 replacements.
+
+## Stage 2, read the fake NAND GPT headless
+
+Stage 2 adds a polled PIO SDHCI backend for SDMMC4 and a GPT probe. It runs after the stage 1 banner in main_t239. Storage reads stay read only. No filesystem mount runs in this stage.
+
+### Files
+
+`bdk/soc/sdhci_t239.c` and `bdk/soc/sdhci_t239.h` hold the backend. The names follow the upstream sdmmc_storage shape in `bdk/storage/sdmmc.h`, trimmed to init_mmc, read, set_mmc_partition and end. The storage struct keeps only initialized, has_sector_access and rca. Upstream sdmmc.c, sdmmc_driver.c and emmc.c stay out of the build. Their place is this backend plus the GPT probe.
+
+`bdk/storage/gpt_t239.c` and `bdk/storage/gpt_t239.h` hold the GPT probe. It keeps the upstream `mbr_gpt.h` structs. Upstream emmc_gpt_parse in `bdk/storage/emmc.c` skips only entries with lba_start below first_use_lba. Our entry_used in gpt_t239.c also skips entries with an all-zero type GUID. That GUID check is ours, not upstream. The FAKE image has no entry that the two rules treat differently. Its unused slots are all zero, so lba_start is 0 there, and its 6 used entries have nonzero GUIDs with lba_start at or past first_use_lba. So the FAKE partition count is unchanged either way. It checks the protective MBR signature, the GPT header CRC32 and the entries CRC32, then prints the used partition count and one line per used partition. Scope limit for the entry read. gpt_t239.c reads the entry array only when entries_bytes fills whole 512 byte blocks. Any other size fails with GPT FAIL entries-range before the read. Buffers are static aligned BSS. CRC32 is an own bitwise reflected IEEE implementation. Upstream crc32_calc in util.c builds its table with zalloc on first call, which this stage avoids.
+
+`bdk/soc/hw_init_t239.c` gains uart_t239_putc. uart_t239_send now goes through it. tegra239.mk adds sdhci_t239.o and gpt_t239.o and adds bdk/storage to VPATH.
+
+### Init and read sequence
+
+The init order follows the proven slopemu sdinit, sdcmd and sdread payloads for the generic-sdhci model at 0x03460000 with an eMMC card on the sd-bus. CAPAB gate, SWRST all, PWRCON 0x0f, LED set, CLKCON internal clock, CLKCON SD clock, NORINTSTSEN for command complete, transfer complete and buffer read ready, CMD0, CMD1 OCR loop with arg 0x40ff8000, CMD2 CID with the gate on rspreg1 to rspreg3, CMD3 with RCA 1 and the exact model R1 gate 0x500, CMD7 select with the exact model R1 gate 0x700. No CMD8 and no CMD9. One CMD6 step follows CMD7, for this machine and image pair. See the fix notes below.
+
+Reads use CMD17, one 512 byte block per command, programmed IO through BDATA at offset 0x20. No CMD18 and no DMA. Each wait polls a NORINTSTS bit with a bound of 100000 reads and returns an error on timeout. The CMD17 argument follows CMD1 OCR bit 30, stored as has_sector_access. Clear means byte addressing, set means block addressing.
+
+### Smoke fixes
+
+The first smoke printed the banner and SDHCI OK, then GPT FAIL mbr-sig. The machine sets eMMC boot-partition-size 0x400000 and boot-config 0x08. In the QEMU sd model the default partition access adds twice the boot partition size, 8MiB, to every block address. The fake image has no boot prefix and its GPT starts at image block 0. The fix is one CMD6 SWITCH after CMD7. It writes EXT_CSD_PART_CONFIG index 179 with access mode write byte and value 1, arg 0x03b30100. Access 1 maps to offset 0 in sd_bootpart_offset, so card block 0 reads image block 0. The R1 gate is the model transfer state word 0x900.
+
+The second smoke passed the MBR check and failed GPT header signature. OCR bit 30 was clear for this image size, so the model treated CMD17 arguments as byte addresses. Block 0 passed because zero is zero either way. Block 1 needed argument 512, not 1. The fix stores OCR bit 30 at init and scales sector arguments by 512 when it is clear.
+
+The third smoke printed SDHCI OK and then hung with no GPT line. The interrupt log showed an undefined instruction at 0x80200850, the first NEON instruction in entry_used. Entry never enables FP or SIMD. The fix adds -fno-tree-vectorize to A64_CFLAGS in tegra239.mk. A disassembly scan of the rebuilt elf shows no vector or FP instructions.
+
+Negative smokes with the same binary. A zeroed 32MiB image prints GPT FAIL mbr-sig. The stage 2 image with one byte flipped in the entry array prints GPT FAIL entries-crc. Neither hangs.
+
+### Build and smoke
+
+```
+export DEVKITPRO=/opt/devkitpro
+make BOARD=tegra239
+python3 /mnt/data/slopemu-work/centralbuild/scripts/tegra239/make_fake_nand.py --out /tmp/hekate-stage2.img --size-mib 32 --manifest-out /tmp/hekate-stage2-manifest.json
+timeout 20 /mnt/data/slopemu-work/centralbuild/build/qemu-system-aarch64 -machine tegra239 -m 512M -display none -serial stdio -kernel build/hekate_t239/hekate_t239.elf -drive file=/tmp/hekate-stage2.img,format=raw,if=sd,index=3
+```
+
+The expected serial output is the stage 1 banner, then SDHCI OK, then GPT partitions, one PART line per used partition and GPT OK. The fake image layout comes from make_fake_nand.py. Partition names, offsets and GUIDs there are invented FAKE values. The GPT CRC32 fields are computed per the public GPT spec in that tool.
+
+Actual stage 2 smoke output on the central binary at 171d1dd, guest lines only:
+
+```
+hekate: Hello!
+SDHCI OK
+GPT partitions=6
+PART FAKEUSER first=2048 last=10239
+PART FAKESYS first=10240 last=14335
+PART FAKESAVE first=14336 last=18431
+PART FAKECARD first=18432 last=22527
+PART FAKEPRF first=22528 last=24575
+PART FAKEPAYLD first=24576 last=26623
+GPT OK
+```

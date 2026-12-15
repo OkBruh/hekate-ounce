@@ -104,21 +104,25 @@ void uart_t239_init(u32 baud)
 	 */
 }
 
-void uart_t239_send(const char *str)
+void uart_t239_putc(char c)
 {
 	volatile u32 *thr = uart_t239_reg(T239_UART_THR_OFFSET);
 	volatile u32 *lsr = uart_t239_reg(T239_UART_LSR_OFFSET);
-	u32 tries;
+	u32 tries = 0;
 
+	while (!(*lsr & T239_UART_LSR_THRE))
+	{
+		if (++tries >= T239_UART_POLL_LIMIT)
+			return;
+	}
+	*thr = (u32)(u8)c;
+}
+
+void uart_t239_send(const char *str)
+{
 	while (*str)
 	{
-		tries = 0;
-		while (!(*lsr & T239_UART_LSR_THRE))
-		{
-			if (++tries >= T239_UART_POLL_LIMIT)
-				return;
-		}
-		*thr = (u32)(u8)*str;
+		uart_t239_putc(*str);
 		str++;
 	}
 }
