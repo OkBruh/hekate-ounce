@@ -243,7 +243,9 @@ Stage 4 adds a UART text menu. No display rendering runs in this stage, and `TEG
 
 `bdk/storage/menu_t239.c` and `bdk/storage/menu_t239.h` hold the parser and the selection step. `tegra239.mk` adds `menu_t239.o`. `main_t239` now calls `menu_t239_parse_and_launch` after the GPT check passes, in place of the direct stage 3 call. The stage 3 loader still does the load and the jump for the selected entry.
 
-### FAKE raw config window
+### FAKE raw config window. Retired in stage 5
+
+Retired in stage 5. The stage 5 reader in `fat_t239.c` replaced this window with a FAT16 file read from FAKECARD, and no code reads this window anymore. The text below is the stage 4 record.
 
 There is no FAT driver in the t239 build yet, so this stage does not read `bootloader/hekate_ipl.ini` from a filesystem. Upstream Hekate reads that file through its SD filesystem path in `bootloader/main.c`. That path stays out here.
 
@@ -349,3 +351,116 @@ Negative smokes use the same binary and SD copies with only the config window ch
 - No sections. The config holds only a `[config]` section. The guest prints `MENU FAIL no-sections` and parks.
 - Autobootlist name not found. The config sets `autobootlist=Missing` with one `[First]` section present. The guest prints the config and entry lines, then `MENU FAIL autobootlist-not-found`, and parks.
 - Unsupported index. The config sets `autobootlist=Second` with `[First]` at index 0 and `[Second]` at index 1. The guest prints `MENU selected index=1 name=Second`, then `MENU FAIL unsupported-index`, and parks. No payload load runs.
+
+## Stage 5, read hekate_ipl.ini from FAKECARD FAT16
+
+Stage 5 replaces the stage 4 raw config window with a real FAT16 file read. The menu now parses `hekate_ipl.ini` read as a file from FAKECARD. The raw window at host LBA 26624 is retired and no code reads it. There is no fallback path to it.
+
+### Files
+
+`bdk/storage/fat_t239.c` and `bdk/storage/fat_t239.h` hold the minimal FAT16 reader. `tegra239.mk` adds `fat_t239.o`. The menu parser in `bdk/storage/menu_t239.c` now takes the file buffer and length from the FAT reader. Its own static config buffer and its raw sector read are gone. The stage 4 `read-config` and `missing-terminator` MENU FAIL stages retire with the raw window, because the FAT reader returns an exact file length. The other MENU FAIL stages keep their stage 4 meanings.
+
+### Partition and name mapping
+
+The volume is FAKECARD, GPT entry index 3 in the fake image. Its range there is first LBA 18432 and last LBA 22527, which is 4096 sectors and 2MiB. The reader gets that range through `gpt_t239_get_partition` from stage 3.
+
+The file match is one exact 8.3 name. The target `hekate_ipl.ini` maps by uppercasing the base name and cutting it to its first 8 bytes, which gives `HEKATE_I` with the underscore inside the 8. The extension maps to `INI`. The 11 raw directory bytes are `HEKATE_IINI` with no dot byte, and the display form is `HEKATE_I.INI`. Long name entries are skipped during the scan. A file stored by another tool under a different short alias for the same long name does not match here. That limit is deliberate in this minimal reader.
+
+### BPB gates and bounds
+
+Sector reads reuse the stage 2 SDHCI CMD17 path. The reader checks the boot signature `0x55aa` at bytes 510 and 511 first. It then applies five BPB gates in a fixed order. The tuple is 512/1/1/1/512.
+
+| BPB offset | Field | Gate value |
+|---|---|---|
+| 11 | Bytes per sector | 512 |
+| 13 | Sectors per cluster | 1 |
+| 14 | Reserved sectors | 1 |
+| 16 | Number of FATs | 1 |
+| 17 | Root entry count | 512 |
+
+Those values match the constants in the slopemu fatgen writer at 128278d. The reader trusts no other layout field until the geometry checks pass. Total sectors comes from the 16 bit field, or the 32 bit field when the 16 bit field is zero. It must be nonzero and fit inside FAKECARD. The 16 bit FAT size must be nonzero. The boot, FAT, root and data regions computed from the BPB must fit inside the total. The FAT must hold two bytes for every data cluster plus two. The reader does not check the FAT type cluster count range from the Microsoft FAT specification. The 2MiB volume at one sector per cluster holds 4047 clusters, under the FAT16 minimum of 4085, and the reader treats the chain entries as 16 bit values regardless. Every sector number is checked against the volume total before it is read.
+
+The root scan reads one sector at a time. A first byte of `0x00` ends the scan. Deleted entries and long name and volume label entries are skipped. A matching directory entry fails instead of matching as a file. The file size must fit the 16KiB cap, `FAT_T239_FILE_MAX_SIZE`, and the check runs before any data read. A zero size file returns a zero length buffer, and the menu then fails with `MENU FAIL no-sections` as in stage 4.
+
+The chain walk copies data cluster by cluster into a static buffer with one extra byte for a trailing NUL. It runs at most the number of clusters the file size needs, at most 32 at 512 byte clusters. A repeated cluster fails the walk. An end of chain mark before the file size is met fails as truncated. A free, bad or out of range cluster value fails as a bad cluster.
+
+### Failures
+
+FAT failures print `FAT FAIL` with a stage name, and the menu returns without parsing. The guest then parks in the `main_t239` halt loop.
+
+| Stage name | Meaning |
+|---|---|
+| `storage-null`, `output-null` | A null pointer was passed to the reader. |
+| `partition`, `partition-range` | The FAKECARD GPT lookup failed, or its range does not fit the u32 sector API. |
+| `read-boot` | The boot sector read failed. |
+| `bpb-boot-sig` | Bytes 510 and 511 are not `0x55aa`. |
+| `bpb-bytes-per-sector` | Bytes per sector is not 512. |
+| `bpb-sectors-per-cluster` | Sectors per cluster is not 1. |
+| `bpb-reserved-sectors` | Reserved sectors is not 1. |
+| `bpb-num-fats` | Number of FATs is not 1. |
+| `bpb-root-entries` | Root entry count is not 512. |
+| `bpb-total-sectors` | Total sectors is zero or larger than FAKECARD. |
+| `bpb-fat-size` | FAT size is zero, or too small for the data cluster count. |
+| `bpb-layout` | The computed regions do not fit inside the total. |
+| `read-root` | A root directory sector read failed. |
+| `not-found` | The scan ended without a matching file entry. |
+| `is-directory` | The matching entry is a directory. |
+| `file-too-large` | The file size is over the 16KiB cap. |
+| `read-fat`, `read-data` | A FAT sector or data sector read failed. |
+| `bad-cluster` | A cluster value is free, bad or out of range. |
+| `chain-truncated` | The chain ended before the file size was met. |
+| `chain-loop` | A cluster repeats in the chain. |
+
+The reader prints nothing on success. The MENU lines that follow are the proof that the file read worked.
+
+### Smoke
+
+The smoke FAT volume is a scratch build, not part of the repo. A small python builder using `struct` wrote it on the host. Its layout constants come from the slopemu fatgen writer at 128278d, with the volume sized to the 4096 sector FAKECARD span. The builder writes the volume label entry first, then the `HEKATE_I.INI` file entry at raw bytes `HEKATE_IINI`, the FAT chain and the file data. Total sectors is 4096. FAT size converges to 16 sectors. Data clusters come to 4047.
+
+The SD image is a copy of the stage 2 fake NAND image at 32MiB. The FAT volume is spliced at FAKECARD byte offset 9437184, which is LBA 18432 times 512. The 56 byte dummy payload from stage 3 is spliced at byte 12582912 as before. The retired raw window at byte 13631488 stays zero in the positive image, checked before the run. The ini text below is the file content. The builder padded it with comment lines to 1077 bytes so the read crosses three clusters and follows the chain through the FAT. The parser skips comment lines, so the printed lines stay the same. The QEMU binary is the central build at dabf82c.
+
+```
+[config]
+autoboot=1
+autobootlist=First, Second
+
+[First]
+filepath=/payloads/first.bin
+
+[Second]
+filepath=/payloads/second.bin
+```
+
+```
+export DEVKITPRO=/opt/devkitpro
+make BOARD=tegra239 clean
+make BOARD=tegra239 -j4
+timeout 15 /mnt/data/slopemu-work/centralbuild/build/qemu-system-aarch64 -machine tegra239 -m 512 -display none -serial stdio -kernel build/hekate_t239/hekate_t239.elf -drive file=<sd copy with FAT volume and payload spliced>,format=raw,if=sd,index=3
+```
+
+Guest lines from the positive smoke, QEMU machine noise left out:
+
+```
+hekate: Hello!
+SDHCI OK
+GPT partitions=6
+PART FAKEUSER first=2048 last=10239
+PART FAKESYS first=10240 last=14335
+PART FAKESAVE first=14336 last=18431
+PART FAKECARD first=18432 last=22527
+PART FAKEPRF first=22528 last=24575
+PART FAKEPAYLD first=24576 last=26623
+GPT OK
+MENU UART text menu, no display
+MENU config autoboot=1 autobootlist=First, Second
+MENU entries=2
+MENU 0 First filepath=/payloads/first.bin
+MENU 1 Second filepath=/payloads/second.bin
+MENU selected index=0 name=First
+PAYLOAD LOADED size=1048576
+PAYLOAD RUNNING
+```
+
+Negative smoke with the ini file missing. The FAT volume holds only its volume label entry in the root directory. The guest prints the banner, SDHCI OK and GPT OK lines as above, then `MENU UART text menu, no display` and `FAT FAIL not-found`, and parks. No MENU entry lines and no payload lines appear. This is the stage 5 form of the stage 4 no sections stop, with the failure named at the FAT layer where the file lookup happens.
+
+A second negative smoke uses the same SD copy with FAKECARD left zeroed. The guest prints `FAT FAIL bpb-boot-sig` after the menu banner and parks, since a zero boot sector has no `0x55aa` signature.
