@@ -234,3 +234,118 @@ PAYLOAD RUNNING
 The negative smoke uses the same SD copy with the whole FAKEPAYLD partition zeroed again. The guest prints the banner, SDHCI OK and GPT OK lines as above, then `PAYLOAD FAIL empty`, and parks in the `main_t239` halt loop. No `PAYLOAD LOADED` line and no `PAYLOAD RUNNING` line appear, and the timeout ends the run. A stage 2 image with no payload spliced in behaves the same way, since FAKEPAYLD is zero filled there. That is the stage 3 behaviour replacing the stage 2 halt after GPT OK.
 
 The `PAYLOAD RUNNING` line also proves the SMC path ran. `payload_t239_jump` parks at EL1 if the SMC ever came back, and the only branch to 0x80000000 is in the EL3 handler, so a direct EL1 call never happens in this build.
+
+## Stage 4, ini menu parse over UART, no display
+
+Stage 4 adds a UART text menu. No display rendering runs in this stage, and `TEGRA239_HAS_DISPLAY` stays 0. The menu prints on UARTA and selects one payload entry. A display menu is a later stage.
+
+### Files
+
+`bdk/storage/menu_t239.c` and `bdk/storage/menu_t239.h` hold the parser and the selection step. `tegra239.mk` adds `menu_t239.o`. `main_t239` now calls `menu_t239_parse_and_launch` after the GPT check passes, in place of the direct stage 3 call. The stage 3 loader still does the load and the jump for the selected entry.
+
+### FAKE raw config window
+
+There is no FAT driver in the t239 build yet, so this stage does not read `bootloader/hekate_ipl.ini` from a filesystem. Upstream Hekate reads that file through its SD filesystem path in `bootloader/main.c`. That path stays out here.
+
+The config source is a raw sector window read through the stage 2 SDHCI reads. The window is invented FAKE layout for this machine.
+
+| Item | Value |
+|---|---|
+| First host LBA | 26624 |
+| Last host LBA | 26631 |
+| Sector count | 8 |
+| Byte offset in the image | 13631488 |
+| Byte count | 4096 |
+
+LBA 26624 is the sector right after FAKEPAYLD last LBA 26623 in the 1MiB FAKEPAYLD fake image from stage 2 and stage 3. The window matches that layout only. A fake image with a larger FAKEPAYLD would overlap the window, and this stage does not handle that case.
+
+The window holds ini style text. The text must contain a NUL terminator byte inside the 4096 bytes. Parsing stops at the first NUL. Zero padding after the text supplies that byte in the normal smoke images. A window with no NUL byte fails as truncated.
+
+### Parser
+
+Parsing rules for this stage are narrow.
+
+- A line with `[name]` starts a section. Spaces inside the brackets are trimmed. The name `[config]` starts the config section. Every other section is one payload entry, in file order starting at index 0.
+- Blank lines and lines starting with `;` or `#` are skipped. Lines without `=` outside a section header are skipped.
+- In `[config]`, the keys `autoboot` and `autobootlist` are stored. The spelling `autoboot_list` is accepted as an alias for `autobootlist`. Other config keys are ignored.
+- In a payload section, the `filepath` key is stored and printed. Other keys are ignored. The filepath is not opened in this stage.
+- At most 16 payload entries are accepted. A section name longer than 32 bytes fails. Stored config values and filepaths are cut at 64 bytes.
+
+### Selection and launch
+
+The first entry of `autobootlist` selects the payload entry. The value is treated as a comma separated name list, and only the text before the first comma is used. Spaces around that name are trimmed. The name must match a payload section name exactly.
+
+Without `autobootlist`, or with an empty first entry, the first payload section wins. The `autoboot` key is parsed and printed in the config line. It does not select an entry in this stage.
+
+Payload entry index 0 maps to FAKEPAYLD through the stage 3 loader. The loader reads GPT entry index 5, checks the first sector, prints `PAYLOAD LOADED size=<n>`, and jumps through `payload_t239_jump`. A selected index other than 0 prints `MENU FAIL unsupported-index` and parks. No other payload source exists in this stage.
+
+An SD image with a zeroed config window now parks at the menu step. Termination is present at the first byte, so the parse sees no payload section and prints `MENU FAIL no-sections`. The stage 3 smoke image without a spliced config no longer launches a payload.
+
+### Failures
+
+Failures print `MENU FAIL` with a stage name and park in the `main_t239` halt loop.
+
+| Stage name | Meaning |
+|---|---|
+| `storage-null` | No storage pointer was passed in. |
+| `read-config` | A sector read from the config window failed. |
+| `missing-terminator` | No NUL byte exists in the 8 sector window. |
+| `bad-section` | A section line has no closing bracket or an empty name. |
+| `entry-name-too-long` | A payload section name is longer than 32 bytes. |
+| `too-many-entries` | More than 16 payload sections are present. |
+| `no-sections` | No payload section was parsed. A `[config]` section alone gets this result. |
+| `autobootlist-not-found` | The first `autobootlist` entry names no payload section. |
+| `unsupported-index` | The selected entry index is not 0. Only index 0 maps to FAKEPAYLD in this stage. |
+
+### Smoke
+
+The smoke uses a copy of the stage 2 fake image. The 56 byte dummy payload from stage 3 is spliced at the FAKEPAYLD offset, byte 12582912. The config text below is spliced at byte 13631488 and padded with zero bytes to fill the 8 sector window. The QEMU binary is the central build at dabf82c.
+
+```
+[config]
+autoboot=1
+autobootlist=First, Second
+
+[First]
+filepath=/payloads/first.bin
+
+[Second]
+filepath=/payloads/second.bin
+```
+
+```
+export DEVKITPRO=/opt/devkitpro
+make BOARD=tegra239 clean
+make BOARD=tegra239 -j4
+timeout 15 /mnt/data/slopemu-work/centralbuild/build/qemu-system-aarch64 -machine tegra239 -m 512 -display none -serial stdio -kernel build/hekate_t239/hekate_t239.elf -drive file=<sd copy with payload and config spliced>,format=raw,if=sd,index=3
+```
+
+Guest lines from the positive smoke, QEMU machine noise left out:
+
+```
+hekate: Hello!
+SDHCI OK
+GPT partitions=6
+PART FAKEUSER first=2048 last=10239
+PART FAKESYS first=10240 last=14335
+PART FAKESAVE first=14336 last=18431
+PART FAKECARD first=18432 last=22527
+PART FAKEPRF first=22528 last=24575
+PART FAKEPAYLD first=24576 last=26623
+GPT OK
+MENU UART text menu, no display
+MENU config autoboot=1 autobootlist=First, Second
+MENU entries=2
+MENU 0 First filepath=/payloads/first.bin
+MENU 1 Second filepath=/payloads/second.bin
+MENU selected index=0 name=First
+PAYLOAD LOADED size=1048576
+PAYLOAD RUNNING
+```
+
+Negative smokes use the same binary and SD copies with only the config window changed.
+
+- Truncated config. The full 4096 byte window is filled with ini text and no NUL byte. The guest prints `MENU UART text menu, no display` and then `MENU FAIL missing-terminator`, and parks. No MENU entry lines and no payload lines appear.
+- No sections. The config holds only a `[config]` section. The guest prints `MENU FAIL no-sections` and parks.
+- Autobootlist name not found. The config sets `autobootlist=Missing` with one `[First]` section present. The guest prints the config and entry lines, then `MENU FAIL autobootlist-not-found`, and parks.
+- Unsupported index. The config sets `autobootlist=Second` with `[First]` at index 0 and `[Second]` at index 1. The guest prints `MENU selected index=1 name=Second`, then `MENU FAIL unsupported-index`, and parks. No payload load runs.

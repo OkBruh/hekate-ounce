@@ -15,24 +15,26 @@
  */
 
 /*
- * Stage 1 main for BOARD=tegra239, with the stage 2 storage probe
- * and the stage 3 payload launch added after the banner. Trimmed
- * descendant of ipl_main() in bootloader/main.c. The sequence keeps
- * the upstream shape in short form. Hardware init, heap init, one
- * banner print, storage probe, payload launch when the probe passes
- * and the GPT is good, then halt.
+ * Stage 1 main for BOARD=tegra239, with the stage 2 storage probe,
+ * the stage 4 UART text menu, and the stage 3 payload launch added
+ * after the banner. Trimmed descendant of ipl_main() in
+ * bootloader/main.c. The sequence keeps the upstream shape in short
+ * form. Hardware init, heap init, one banner print, storage probe,
+ * menu parse and payload launch when the probe passes and the GPT
+ * is good, then halt.
  *
- * Display, battery, LP0, Minerva, Nyx and menu steps from
- * ipl_main do not run. Their objects stay out of the build.
- * This file includes only headers retained stage 1 code needs. It does
- * not include bdk.h, which pulls in the upstream T210 header set.
+ * Display, battery, LP0, Minerva and Nyx steps from ipl_main do
+ * not run. Their objects stay out of the build. The stage 4 menu
+ * is a UART text menu with no display. This file includes only
+ * headers retained stage 1 code needs. It does not include bdk.h,
+ * which pulls in the upstream T210 header set.
  */
 
 #include <utils/types.h>
 #include <soc/hw_init_t239.h>
 #include <soc/sdhci_t239.h>
 #include <storage/gpt_t239.h>
-#include <storage/payload_t239.h>
+#include <storage/menu_t239.h>
 
 /*
  * Minimal stage 1 heap. Static arena in BSS, bump allocation only.
@@ -87,9 +89,11 @@ void main_t239(void)
 	/*
 	 * Stage 2 storage probe. Init SDMMC4 through the polled PIO
 	 * backend, read the GPT head and print the used partitions.
-	 * Stage 3 runs next, only after the GPT check passes. It loads
-	 * FAKEPAYLD and jumps to it on success. Any failure prints its
-	 * stage name here, in gpt_t239.c or in payload_t239.c and still
+	 * Stage 4 runs next, only after the GPT check passes. It
+	 * parses the FAKE raw config window, prints MENU lines, picks
+	 * the autoboot entry, and launches index 0 through the stage 3
+	 * loader. Any failure prints its stage name here, in
+	 * gpt_t239.c, in menu_t239.c or in payload_t239.c and still
 	 * falls into the halt loop below without jumping.
 	 */
 	{
@@ -103,7 +107,7 @@ void main_t239(void)
 		{
 			uart_t239_send("SDHCI OK\n");
 			if (gpt_t239_print(&storage) == 0)
-				(void)payload_t239_load_and_jump(&storage);
+				(void)menu_t239_parse_and_launch(&storage);
 		}
 	}
 
