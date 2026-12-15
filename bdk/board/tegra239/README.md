@@ -607,3 +607,64 @@ PAYLOAD RUNNING
 ```
 
 The stage 6 autobootlist path keeps its launch behaviour under the timeout. A rerun with the stage 6 `sd-second.img`, whose ini names `Second` in `autobootlist`, and no input at all prints the prompt line, then `MENU selected index=1 name=Second`, `PAYLOAD LOADED size=63` and `PAYLOAD RUNNING SECOND`. The initial highlight comes from `autobootlist` before the poll starts.
+
+## Stage 9, multi-cluster payload launch from FAKECARD FAT16
+
+Stage 9 proves the payload path over a file longer than 16KiB. Stage 6 launched payload files of 56 bytes and 63 bytes, one 512 byte cluster each. Stage 5 proved a multi-cluster chain only for the ini file, padded to 1077 bytes over 3 clusters. Both file kinds share one reader (`read_file_83` in `fat_t239.c`), but the payload side had not carried a long file through that chain. This stage closes that gap with a scratch payload and no hekate code change. `TEGRA239_HAS_DISPLAY` stays 0 and all output is UART only.
+
+### Dummy payload and self-check
+
+The payload is a scratch build under `/mnt/data/hekate-stage9-smoke`, not part of the repo. Its source is `src/payload_stage9.S` there, linked at 0x80000000 by the generator script `make_payload.py` in the same directory. The code and its strings fill the first 1024 bytes. The generator pads the code to offset 1024, then fills offsets 1024 to 20612 with position dependent bytes. The byte at offset i is `(i*31 + (i>>8) + 0x5a) & 0xff`. Total file size is 20613 bytes. At the stage 5 and stage 6 geometry of one 512 byte sector per cluster, that size needs 41 clusters. The last cluster holds 133 bytes. The file sha256 on the host is `ff5f66bbb1e3acef93830cbc291f7cf841454fe6dc9419a2532314f7a0547018`. The byte at offset 16384 is `0x9a` and the last byte at offset 20612 is `0xa6`.
+
+The payload checks itself after the jump, with no argument from the loader. Entry registers are zeroed by the stage 3 contract, so the payload uses its own constants, base 0x80000000 and length 20613. In its elf, the pattern loop starts at 0x80000010 with `cmp w21, w22` against the embedded length, computes the expected byte with `mul`, `lsr`, two `add` steps and `and #0xff` at 0x8000001c to 0x8000002c, loads the file byte at 0x80000034 and branches to the fail path on a mismatch at 0x8000003c. It checks every offset from 1024 to 20612. It then computes an FNV-1a 32 bit sum over all 20613 bytes. The seed loads at 0x80000048 and 0x8000004c, the prime at 0x80000050 and 0x80000054, and the loop body at 0x8000005c does `eor` of the byte at 0x8000006c and `mul` by the prime at 0x80000070. On success it sends `PAYLOAD STAGE9 PASS len=20613 sum32=` from the string at 0x80000120, the eight hex digits it builds into its own buffer, and a newline, then parks in `wfi`. On a pattern mismatch it sends `PAYLOAD STAGE9 FAIL` and parks. The host computed FNV-1a sum over the payload file is `cde37031`. The payload uses no stack. It writes the hex digits into a buffer inside its own loaded bytes.
+
+### FAT volume and ini
+
+The FAT volume reuses the stage 6 and stage 7 scratch builder method under `/mnt/data/hekate-stage9-smoke`, not part of the repo. The builder in `build_fat.py` there copies the fatgen 128278d constants at the 4096 sector FAKECARD size. Total sectors is 4096, FAT size is 16 sectors, root starts at sector 17, data starts at sector 49, and data clusters come to 4047. The builder wrote the ini first at cluster 2, one cluster for 74 bytes. It then wrote `STAGE9.BIN` at first cluster 3 over 41 clusters, clusters 3 to 43, with each FAT entry pointing at the next cluster and the last entry marked end of chain. The ini names one entry. Its text is `[config]` with `autoboot=1` and `autobootlist=Big`, then `[Big]` with `filepath=/payloads/stage9.bin`. The FAKE filepath rule from stage 6 maps that value to the root entry `STAGE9.BIN`.
+
+The SD image is a copy of the stage 7 SD image with the 0x200000 byte FAT volume spliced at FAKECARD byte offset 9437184. The FAKEPAYLD partition bytes and the retired raw window at byte 13631488 were checked all zero in the image before the positive run, and the spliced volume was read back and matched byte for byte.
+
+### Build and smoke
+
+```
+export DEVKITPRO=/opt/devkitpro
+export TMPDIR=/mnt/data/hekate-stage9-tmp
+make BOARD=tegra239 clean
+make BOARD=tegra239 -j4
+timeout 30 python3 /mnt/data/hekate-stage9-smoke/run_smoke.py <sd-stage9.img> <serial log> build/hekate_t239/hekate_t239.elf
+```
+
+The build exits 0 with the known linker RWX segment warning only. Before the smokes, the hekate elf sha256 was `47f1d9f8be26c9371dc8524bb0fbcc6f6db643c87b11a1d86402fde3d6803b70` and `output/hekate_t239.bin` was 15819 bytes at sha256 `86ed969eab5a6a26a6a96d170ee5ead497429eb65121241a767c2ddbd291cd61`. The output bin is byte identical to the stage 7 output bin from its build at the same sha256. The QEMU binary is the topology1 `qemu-system-aarch64` at sha256 `406d87a8bdb61f81f0babc0c41492c5bff227e06c9bab23a5f08d7989e750e3e`, git `35c040b`. Its sha256 was checked before the runs. The central build binary at sha256 `e91de57cab336f5b2e91662b5ad8af06f1d2156baa55b98735700f5fc191760f` was also present and verified by sha256, but the smokes below ran on topology1. The harness puts QEMU stdin and stdout on a pty slave with `-serial stdio`, sends no input, reads guest lines from the pty master with a 25 second deadline, and kills QEMU after the full PASS or FAIL line lands. The timeout kill after a positive run is the payload `wfi` park, as in stage 6.
+
+Guest lines from the positive smoke, QEMU machine noise left out:
+
+```
+hekate: Hello!
+SDHCI OK
+GPT partitions=6
+PART FAKEUSER first=2048 last=10239
+PART FAKESYS first=10240 last=14335
+PART FAKESAVE first=14336 last=18431
+PART FAKECARD first=18432 last=22527
+PART FAKEPRF first=22528 last=24575
+PART FAKEPAYLD first=24576 last=26623
+GPT OK
+MENU UART text menu, no display
+MENU config autoboot=1 autobootlist=Big
+MENU entries=1
+MENU 0 Big filepath=/payloads/stage9.bin
+MENU prompt FAKE keys 1-9 then Enter timeout_ms=3000
+MENU selected index=0 name=Big
+PAYLOAD LOADED size=20613
+PAYLOAD STAGE9 PASS len=20613 sum32=cde37031
+```
+
+`PAYLOAD LOADED size=20613` is the exact FAT file size. The payload PASS line prints the same length and the host computed sum `cde37031`. The payload pattern check covers offsets past 16384, so the bytes had to arrive from clusters past the 32nd cluster of the file. The 41 cluster count also covers the partial last cluster of 133 bytes.
+
+The shared chain walk in the hekate elf is the code under test. `fat_t239_read_file_by_path` sits at 0x80203410 and calls `read_file_83` at 0x80202d60 with `bl` at 0x80203460. Inside `read_file_83`, the needed cluster count for the 20613 byte size comes from `add w19, w0, #0x1ff` at 0x80202fa0 and `lsr w19, w19, #9` at 0x80202fa4. The data sector read for each cluster goes through `bl read_sector` at 0x80203008. The next cluster comes from the FAT. The offset math is `lsr w2, w4, #8` at 0x80203064 and `lsl w26, w4, #1` at 0x8020306c, the FAT sector read is `bl read_sector` at 0x80203080, and the entry load is `bl rd16le` at 0x80203090 with `and w4, w0, #0xffff` at 0x80203094. These offsets are from the stage 9 `hekate_t239.elf` at the sha256 above. The PASS line proves this walk carried all 41 clusters in order.
+
+Negative smoke with one corrupted tail byte. The builder option `--corrupt-tail` flips the payload byte at offset 20000 with xor `0xff` before writing the volume. Offset 20000 sits in the 40th cluster of the file. The guest prints the menu lines, `MENU selected index=0 name=Big` and `PAYLOAD LOADED size=20613`, then `PAYLOAD STAGE9 FAIL`. No PASS line appears. The loader still loads the file at the same size, and the payload itself catches the bad byte. That result shows the PASS line is a real check, not a fixed string.
+
+### Ledger
+
+No bug was found in the payload chain walk, so `fat_t239.c` is unchanged in this stage. The only repo change is this README section. The stage 9 output bin matches the stage 7 output bin byte for byte at sha256 `86ed969eab5a6a26a6a96d170ee5ead497429eb65121241a767c2ddbd291cd61`, which agrees with a README only change. The builder allocates the payload clusters in order, clusters 3 to 43, so this proof covers following FAT entries from cluster to cluster and the partial last cluster. It does not cover a fragmented file with clusters scattered in free space. The smokes are QEMU only on the topology1 tegra239 machine. No real Tegra239 hardware run is claimed.
