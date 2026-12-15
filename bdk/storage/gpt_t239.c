@@ -23,8 +23,13 @@
  * polynomial 0xEDB88320. Upstream crc32_calc() in util.c builds
  * its table with zalloc on first call, which stage 2 avoids.
  *
- * Used entry rule follows upstream. The type GUID must be
- * nonzero and lba_start must be at least first_use_lba.
+ * Used entry rule. Upstream emmc_gpt_parse() in emmc.c skips
+ * only entries with lba_start below first_use_lba. This file
+ * also skips entries whose type GUID is all zero. That GUID
+ * check is ours, not upstream. The FAKE image has no entry
+ * that the two rules treat differently. Its unused slots are
+ * all zero, so lba_start is 0 there, and its 6 used entries
+ * have nonzero GUIDs with lba_start at or past first_use_lba.
  */
 
 #include <storage/gpt_t239.h>
@@ -183,6 +188,8 @@ int gpt_t239_print(sdhci_t239_storage_t *storage)
 		return fail("entries-range");
 
 	entries_bytes = gpt_buf.header.num_part_ents * gpt_buf.header.part_ent_size;
+	/* Scope limit. The read below moves whole 512 byte blocks
+	 * only, so entries_bytes must fill whole blocks. */
 	if ((entries_bytes % GPT_BLOCKSIZE) != 0)
 		return fail("entries-range");
 
