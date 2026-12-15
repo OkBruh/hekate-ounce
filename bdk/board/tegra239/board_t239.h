@@ -31,12 +31,14 @@
  * define is labelled with its source in the comment beside it, and
  * README.md in this directory gives the full provenance table.
  *
- * Address 0x50040000 note. Upstream Hekate bdk/soc/t210.h defines
- * BPMP_CACHE_BASE as 0x50040000. The old X1 carried slopemu PERIF
- * derived GIC bases also sat at 0x50040000. That collision is historical.
- * The current machine moved the GIC to the T234 crosscheck bases in
- * this header, GICD at 0x0f400000 and GICR at 0x0f440000. Upstream
- * bpmp.c cache and MMU code must not be enabled on this board.
+ * Address 0x50040000 note. Upstream Hekate defines BPMP_CACHE_BASE as
+ * 0x50040000 in bdk/soc/t210.h. The old slopemu machine derived its GIC
+ * bases from the X1 PERIF base at that same address, 0x50040000. Enabling
+ * upstream bpmp.c cache or MMU code on this board would have written to
+ * the old GIC window. That collision is historical now. The current
+ * machine moved the GIC to the T234 crosscheck bases in this header,
+ * GICD at 0x0f400000 and GICR at 0x0f440000. Our machine has no BPMP, so
+ * bpmp.c stays out of stage 1 and its entry points get stubs.
  */
 
 /* DRAM. Base is our machine provisional value. Size is the QEMU

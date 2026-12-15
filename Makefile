@@ -1,3 +1,11 @@
+# Board selection comes first. BOARD=tegra239 uses the AArch64 rules in
+# tegra239.mk and skips the upstream ARM32 rules below. Empty BOARD is the
+# upstream T210 build, unchanged. tegra239.mk must stay the first include
+# here so its all target is the default goal for this board.
+BOARD ?=
+ifeq ($(BOARD),tegra239)
+include ./tegra239.mk
+else
 ifeq ($(strip $(DEVKITARM)),)
 $(error "Please set DEVKITARM in your environment. export DEVKITARM=<path to>devkitARM")
 endif
@@ -64,11 +72,10 @@ CUSTOMDEFINES += -DBDK_MALLOC_NO_DEFRAG -DBDK_EMUMMC_ENABLE
 CUSTOMDEFINES += -DBDK_WATCHDOG_FIQ_ENABLE -DBDK_RESTART_BL_ON_WDT
 CUSTOMDEFINES += -DGFX_INC=$(GFX_INC) -DFFCFG_INC=$(FFCFG_INC)
 
-# Board selection. Empty BOARD is the upstream T210 build, unchanged.
-# BOARD=tegra239 selects the structural Tegra239 board config under
-# bdk/board/tegra239/. Stage 0 adds the selection define only. The
-# DEVKITARM rules above stay as they are, and A64 rules arrive in
-# stage 1, so tegra239 does not build in stage 0.
+# Board selection in the upstream branch. Empty BOARD is the upstream
+# T210 build, unchanged. BOARD=tegra239 never reaches this branch. The
+# include at the top of this file sends that board to tegra239.mk, which
+# carries the stage 0 selection define and the stage 1 A64 rules.
 BOARD ?=
 ifeq ($(BOARD),tegra239)
 CUSTOMDEFINES += -DBOARD_TEGRA239
@@ -178,3 +185,5 @@ $(TRACK_CFLAGS): $(BUILDTDIR)
 $(TRACK_LDFLAGS): $(BUILDTDIR)
 	@echo '$(LDFLAGS)' | cmp -s - $@ || echo '$(LDFLAGS)' > $@
 -include $(OBJS:.o=.d)
+
+endif # BOARD != tegra239, upstream T210 build above
