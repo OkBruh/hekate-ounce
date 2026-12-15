@@ -15,18 +15,21 @@
  */
 
 /*
- * Stage 1 main for BOARD=tegra239. Trimmed descendant of ipl_main() in
+ * Stage 1 main for BOARD=tegra239, with the stage 2 storage probe
+ * added after the banner. Trimmed descendant of ipl_main() in
  * bootloader/main.c. The sequence keeps the upstream shape in short form.
- * Hardware init, heap init, one banner print, then halt.
+ * Hardware init, heap init, one banner print, storage probe, then halt.
  *
- * Display, battery, storage, LP0, Minerva, Nyx and menu steps from
- * ipl_main do not run in stage 1. Their objects stay out of the build.
+ * Display, battery, LP0, Minerva, Nyx and menu steps from
+ * ipl_main do not run. Their objects stay out of the build.
  * This file includes only headers retained stage 1 code needs. It does
  * not include bdk.h, which pulls in the upstream T210 header set.
  */
 
 #include <utils/types.h>
 #include <soc/hw_init_t239.h>
+#include <soc/sdhci_t239.h>
+#include <storage/gpt_t239.h>
 
 /*
  * Minimal stage 1 heap. Static arena in BSS, bump allocation only.
@@ -77,6 +80,26 @@ void main_t239(void)
 	 * One LF byte. No CR added. No version text in stage 1.
 	 */
 	uart_t239_send("hekate: Hello!\n");
+
+	/*
+	 * Stage 2 storage probe. Init SDMMC4 through the polled PIO
+	 * backend, read the GPT head and print the used partitions.
+	 * A failure prints its stage name here or in gpt_t239.c and
+	 * still falls into the halt loop below.
+	 */
+	{
+		static sdhci_t239_storage_t storage;
+
+		if (sdhci_t239_storage_init_mmc(&storage) != 0)
+		{
+			uart_t239_send("SDHCI FAIL init\n");
+		}
+		else
+		{
+			uart_t239_send("SDHCI OK\n");
+			(void)gpt_t239_print(&storage);
+		}
+	}
 
 	/*
 	 * Halt loop. Stage 1 has no power driver and no wake source.

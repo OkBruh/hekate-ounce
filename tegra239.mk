@@ -29,8 +29,8 @@ BUILDTDIR_T239 := build/$(TARGET_T239)
 OUTPUTDIR_T239 := output
 BDKINC_T239    := -I./bdk
 
-# Stage 1 object directories only. Pattern rules below search this list.
-VPATH := ./bootloader/ ./bdk/soc/
+# Stage 1 and stage 2 object directories. Pattern rules search this list.
+VPATH := ./bootloader/ ./bdk/soc/ ./bdk/storage/
 
 # TEGRA239_IPL_LOAD_ADDR from bdk/board/tegra239/memory_map_t239.h line 44.
 # The stage 0 header defines it as 0x80200000. Keep this value in step with
@@ -39,11 +39,16 @@ TEGRA239_IPL_LOAD_ADDR ?= 0x80200000
 
 A64_WARNINGS := -Wall -Wsign-compare -Wtype-limits -Wno-array-bounds -Wno-stringop-overread -Wno-stringop-overflow
 A64_ARCH     := -march=armv8-a -mtune=generic $(A64_WARNINGS)
-A64_CFLAGS   := $(A64_ARCH) -O2 -g -gdwarf-4 -nostdlib -ffreestanding -ffunction-sections -fdata-sections -fomit-frame-pointer -fno-inline -std=gnu11 -DBOARD_TEGRA239
+# -fno-tree-vectorize is required. Entry drops to EL1 with FP and SIMD
+# disabled and nothing enables them. A vectorized loop traps as an
+# undefined instruction on its first vector operation. First hit was
+# the GUID zero check in gpt_t239.c at 0x80200850 in the stage 2 smoke.
+A64_CFLAGS   := $(A64_ARCH) -O2 -g -gdwarf-4 -nostdlib -ffreestanding -ffunction-sections -fdata-sections -fomit-frame-pointer -fno-inline -fno-tree-vectorize -std=gnu11 -DBOARD_TEGRA239
 A64_LDFLAGS  := $(A64_ARCH) -nostdlib -nostartfiles -ffreestanding -Wl,--gc-sections -Xlinker --defsym=TEGRA239_IPL_LOAD_ADDR=$(TEGRA239_IPL_LOAD_ADDR)
 
-# Stage 1 object subset. See bdk/board/tegra239/README.md stage 1 section.
-OBJS_T239 = start_a64.o main_t239.o hw_init_t239.o
+# Stage 1 object subset plus the stage 2 SDHCI backend and GPT probe.
+# See bdk/board/tegra239/README.md stage 1 section.
+OBJS_T239 = start_a64.o main_t239.o hw_init_t239.o sdhci_t239.o gpt_t239.o
 OBJS_T239 := $(addprefix $(BUILDTDIR_T239)/, $(OBJS_T239))
 
 .PHONY: all clean
