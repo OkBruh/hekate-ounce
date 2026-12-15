@@ -16,8 +16,8 @@
 
 /*
  * Stage 1 main for BOARD=tegra239, with the stage 2 storage probe,
- * the stage 4 UART text menu, and the stage 3 payload launch added
- * after the banner. Trimmed descendant of ipl_main() in
+ * the stage 4 UART text menu, and the stage 6 FAT payload launch
+ * added after the banner. Trimmed descendant of ipl_main() in
  * bootloader/main.c. The sequence keeps the upstream shape in short
  * form. Hardware init, heap init, one banner print, storage probe,
  * menu parse and payload launch when the probe passes and the GPT
@@ -92,10 +92,11 @@ void main_t239(void)
 	 * Stage 4 runs next, only after the GPT check passes. Stage 5
 	 * reads hekate_ipl.ini from the FAKECARD FAT16 volume, the
 	 * menu parses it, prints MENU lines, picks the autoboot
-	 * entry, and launches index 0 through the stage 3 loader.
-	 * Any failure prints its stage name here, in gpt_t239.c, in
-	 * fat_t239.c, in menu_t239.c or in payload_t239.c and still
-	 * falls into the halt loop below without jumping.
+	 * entry, and stage 6 launches the FAT16 file named by that
+	 * entry filepath through the stage 3 jump. Any failure prints
+	 * its stage name here, in gpt_t239.c, in fat_t239.c, in
+	 * menu_t239.c or in payload_t239.c and still falls into the
+	 * halt loop below without jumping.
 	 */
 	{
 		static sdhci_t239_storage_t storage;
