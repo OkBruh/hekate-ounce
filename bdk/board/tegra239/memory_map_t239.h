@@ -54,8 +54,10 @@
 #define IPL_HEAP_SZ    0x08000000U /* 128M, trimmed stage config, upstream was SZ_256M */
 
 /*
- * Dropped windows. The upstream NYX, BIS, SDMMC DMA, framebuffer
- * and USB windows sit past 0xA0000000 and cannot exist at the
+ * Dropped windows. Upstream NYX_LOAD_ADDR 0x81000000 sits inside the
+ * 512MiB window from 0x80000000 to 0xA0000000. Only the later NYX
+ * storage and framebuffer windows sit past 0xA0000000. The BIS, SDMMC
+ * DMA and USB windows also sit past the top and cannot exist at the
  * 512MiB floor. They stay out until their stages give this board a
  * real device and a proven RAM window. Stage 2 polls SDHCI with
  * PIO and needs no DMA buffer.
