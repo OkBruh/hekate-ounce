@@ -682,7 +682,7 @@ Implemented phases, in execution order:
 
 The framebuffer is a static BSS array owned by the driver in the IPL image, which loads in DRAM. The driver fills it (two solid halves) as DRAM data only. The display reaches it solely through `DC_WINBUF_START_ADDR`. No menu code touches it, and the UART menu output is unchanged apart from two new `DC` lines printed by the driver before the banner.
 
-Geometry is provisional and invented for this machine: 64 by 48 active, 256 byte stride, the dcmodel1 payload geometry from the slopemu tree, so the values match what the dcmodel1 machine model decodes. Porch and sync values are invented field minimums. The NX 720 by 1280 geometry, NX porch and sync values, the di.c pixel divider, syncpoint 9 and 1 writes, WINC CSC coefficients, pin polarity and pin output enable, panel format words, `DSI_ENABLE`, NX framebuffer addresses, the 2880 byte stride, blend constants and the window D slide are all intentionally not carried. Window D is not programmed.
+Geometry is provisional and invented for this machine: 64 by 48 active, 256 byte stride, the dcmodel1 payload geometry from the slopemu tree, so the values match what the dcmodel1 machine model decodes. Porch and sync values are invented field minimums. The NX 720 by 1280 geometry, NX porch and sync values, the di.c pixel divider, syncpoint 9 and 1 writes, WINC CSC coefficients, pin polarity and pin output enable, panel format words, `DSI_ENABLE`, NX framebuffer addresses, the 2880 byte stride, blend constants and the window D slide are all intentionally not carried. No Window D plane registers are programmed.
 
 Skipped NX steps, each a labelled no-op in the code at its NX position (`/mnt/data/dcclk/report.md` has the machine evidence):
 
@@ -721,7 +721,7 @@ PAYLOAD LOADED size=56
 PAYLOAD RUNNING
 ```
 
-The driver completes init without hang: the frame-end poll times out on its 100 ms bound (status reads 0; no machine model sets the bit) and boot continues through the banner, the storage probe, the unchanged UART menu and the stage 7 payload launch. That completion is the condition for `TEGRA239_HAS_DISPLAY` 1 above.
+The driver completes init without hang: the frame-end poll times out on its 100 ms bound (status reads 0; topology1 sets no such bit) and boot continues through the banner, the storage probe, the unchanged UART menu and the stage 7 payload launch. The dcmodel1 dc239 model does set `FRAME_END_INT` on scanout (`dc239.c:318` in the slopemu dcmodel1 tree), so this timeout is a topology1 result only. That completion is the condition for `TEGRA239_HAS_DISPLAY` 1 above.
 
 Guest error log for the run: 144 lines, all at the DC window, all `region '(null)', reason: rejected`. Topology1 maps no device at 0x13800000 (only the 0x1381e000 storage page inside the window), so every DC access is an unmapped rejected transaction there, not a dummyio or unimplemented-device window. The 44 invalid writes break down as: `DC_CMD_STATE_CONTROL` at offset 0x104 fourteen times (all latch pairs), `DC_CMD_DISPLAY_COMMAND` at 0xc8 three times, `DC_CMD_DISPLAY_WINDOW_HEADER` at 0x108 twice, window options at 0x2e00 three times, state access at 0x100 once, the eight timing registers at 0x1014 to 0x10c8 once each, and the thirteen window A registers at 0x2e08 to 0x2f2c once each. The 100 invalid reads are all `DC_CMD_INT_STATUS` at 0x138000dc from the bounded poll (one read per millisecond for 100 ms). The two PMC writes produced no guest error: they landed in the modeled PMC at 0x0c360000.
 

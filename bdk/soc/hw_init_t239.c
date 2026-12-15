@@ -76,7 +76,9 @@ void bpmp_init_t239(void)
  * panel format words, the 720 by 1280 geometry, NX porch and sync
  * values, the pixel divider at di.c:559, DSI_ENABLE, IPL_FB_ADDRESS,
  * the 2880 byte stride, blend constants and the window D slide.
- * Window D is not programmed by this driver at all.
+ * No Window D plane registers are programmed by this driver.
+ * Window D latch and select bits appear only in the init phase
+ * all-window latch and header-select shape.
  *
  * Base is PROVEN: TEGRA239_DC_BASE 0x13800000 from board_t239.h
  * (vi2.autogen descriptor pair). Every register offset below is
@@ -136,22 +138,25 @@ void bpmp_init_t239(void)
 #define T239_DC_WINBUF_SURFACE_KIND_OFF   0x2f2cU /* plane 0xbcb, logical word 0x80b */
 
 /* Latch and command bits. dc.h words 0x041, 0x042, 0x032 field bits.
- * Window B, C and D latch bits are NX di.h bits (di.h:96 to :109),
- * carried here only for the init phase all-window latch shape. */
+ * Window B and C latch bits exist in both NX di.h (di.h:98 to :99
+ * and :105 to :106) and mainline dc.h. Window D latch bits and the
+ * Window D select bit are NX di.h only (di.h:100, :107 and :116).
+ * Mainline dc.h defines no Window D bits. The D bits are carried
+ * here only for the init phase all-window latch shape. */
 #define T239_DC_GENERAL_ACT_REQ   BIT(0)
 #define T239_DC_WIN_A_ACT_REQ     BIT(1)
 #define T239_DC_WIN_B_ACT_REQ     BIT(2)
 #define T239_DC_WIN_C_ACT_REQ     BIT(3)
-#define T239_DC_WIN_D_ACT_REQ     BIT(4)
+#define T239_DC_WIN_D_ACT_REQ     BIT(4) /* NX di.h only. */
 #define T239_DC_GENERAL_UPDATE    BIT(8)
 #define T239_DC_WIN_A_UPDATE      BIT(9)
 #define T239_DC_WIN_B_UPDATE      BIT(10)
 #define T239_DC_WIN_C_UPDATE      BIT(11)
-#define T239_DC_WIN_D_UPDATE      BIT(12)
+#define T239_DC_WIN_D_UPDATE      BIT(12) /* NX di.h only. */
 #define T239_DC_WINDOW_A_SELECT   BIT(4)
 #define T239_DC_WINDOW_B_SELECT   BIT(5)
 #define T239_DC_WINDOW_C_SELECT   BIT(6)
-#define T239_DC_WINDOW_D_SELECT   BIT(7)
+#define T239_DC_WINDOW_D_SELECT   BIT(7) /* NX di.h only. */
 #define T239_DC_DISP_CTRL_STOP    (0U << 5)
 #define T239_DC_DISP_CTRL_C_DISPLAY (1U << 5)
 #define T239_DC_FRAME_END_INT     BIT(1)
@@ -398,8 +403,9 @@ static void display_t239_dc_init(void)
  * diseq timing table, minus the omitted rows: no pixel clock
  * divider write (NX di.c:559 value, and no CAR or PLLD behind
  * it), no pin output enable, no syncpoint increments. Two
- * general latch pairs follow the continuous display command,
- * as in the table. Values are the provisional geometry and
+ * general latch pairs follow the continuous display command.
+ * A third general latch pair in the table is omitted with the
+ * syncpoint writes. Values are the provisional geometry and
  * minimums above, not NX porch or sync values.
  */
 static void display_t239_dc_timing(void)
@@ -510,9 +516,11 @@ static void display_t239_delay_ticks(u64 ticks)
  * Bounds: 100 ms of architectural counter time, sampled once
  * per millisecond, with a hard cap of 1000 reads. Returns 1
  * when the bit was seen, 0 on timeout. Timeout is not a hang
- * and not a driver failure here: neither machine model in the
- * slopemu tree sets this bit (the dc239 model is plain storage
- * for it), so the caller reports the timeout and boot continues.
+ * and not a driver failure here: on topology1 no machine model
+ * sets this bit, so the caller reports the timeout and boot
+ * continues. The dcmodel1 dc239 model does set FRAME_END_INT
+ * on scanout (dc239.c:318 in the slopemu dcmodel1 tree), so
+ * this timeout claim is scoped to topology1 only.
  */
 #define T239_DC_FRAME_END_MAX_READS 1000U
 
