@@ -37,5 +37,8 @@ void display_init_t239(void);
 void uart_t239_init(u32 baud);
 void uart_t239_putc(char c);
 void uart_t239_send(const char *str);
+/* Stage 7 polled receive. Returns the next byte 0 to 255, or -1 when the
+ * UART receiver has no data ready. See hw_init_t239.c. */
+int uart_t239_try_getc(void);
 
 #endif

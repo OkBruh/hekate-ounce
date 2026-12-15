@@ -83,6 +83,7 @@ void display_init_t239(void)
 #define T239_UART_THR_OFFSET ((uptr)0x00 << TEGRA239_UART_REGSHIFT)
 #define T239_UART_LSR_OFFSET ((uptr)0x05 << TEGRA239_UART_REGSHIFT)
 #define T239_UART_LSR_THRE   BIT(5)
+#define T239_UART_LSR_DR     BIT(0)
 
 /* Invented FAKE stage 1 bound. Gives up on a stuck transmitter instead
  * of hanging forever if the UART model is absent. */
@@ -125,4 +126,23 @@ void uart_t239_send(const char *str)
 		uart_t239_putc(*str);
 		str++;
 	}
+}
+
+/*
+ * Stage 7 polled receive, one byte per call. Returns -1 when LSR DR
+ * is clear. When DR is set the byte comes from offset 0, the RBR and
+ * THR shared register slot at shift 2. Reading it clears DR in the
+ * serial_mm model. This helper assumes DLAB is 0. uart_t239_init has
+ * never set LCR, so offset 0 stays the data register. The receive
+ * path shares the stage 1 limits. No divisor, FIFO or interrupt
+ * setup runs here.
+ */
+int uart_t239_try_getc(void)
+{
+	volatile u32 *rbr = uart_t239_reg(T239_UART_THR_OFFSET);
+	volatile u32 *lsr = uart_t239_reg(T239_UART_LSR_OFFSET);
+
+	if (!(*lsr & T239_UART_LSR_DR))
+		return (-1);
+	return ((int)(*rbr & 0xFFU));
 }
