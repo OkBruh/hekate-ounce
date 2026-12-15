@@ -533,3 +533,77 @@ Negative smokes park in the `main_t239` halt loop.
 - Payload file missing. The FAT volume holds the ini and `SECOND.BIN` but no `FIRST.BIN` entry. The guest prints the menu and selected lines as in the positive smoke, then `FAT FAIL not-found`. No `PAYLOAD LOADED` line and no payload string appear.
 - No filepath value. The ini `[First]` section carries no `filepath` key. The guest prints `MENU 0 First filepath=-` and `MENU selected index=0 name=First`, then `MENU FAIL missing-filepath`. No FAT payload read and no payload line follow.
 - Ini file missing, stage 5 regression. The FAT volume holds only its volume label entry and the payload files, with no ini entry. The guest prints `MENU UART text menu, no display` and then `FAT FAIL not-found`, and parks before parsing, as in stage 5.
+
+## Stage 7, FAKE UART key selection in the tegra239 menu
+
+Stage 7 adds UART keypress selection to the stage 6 menu. The menu still prints over UARTA, no display work runs, and `TEGRA239_HAS_DISPLAY` stays 0. Generic hekate boards are untouched. The stage 6 autobootlist resolution and the stage 6 FAT payload launch stay in place after the key poll.
+
+### FAKE key protocol
+
+Everything in this subsection is an invented FAKE protocol for this machine. It is our own menu protocol choice. It is not a claim about retail hardware or upstream Hekate input handling.
+
+After the entry lines print, the guest prints `MENU prompt FAKE keys 1-9 then Enter timeout_ms=3000` and polls UARTA for one overall 3000ms window. The window reads CNTFRQ_EL0 for the tick rate, with the board fallback tick when that register reads zero. Digit keys 1 to 9 move the highlight. Digit d highlights entry index d minus 1, so key 2 highlights the second entry. A valid digit prints a `MENU highlighted index=<n> name=<name>` line. Carriage return and line feed both count as Enter and launch the highlighted entry at once. The initial highlight is the stage 6 selection, so `autobootlist` still picks it when that value names an entry, and entry 0 wins otherwise. If Enter never arrives in the window, the highlighted entry launches when the window ends. With no keypress at all, that path launches exactly what stage 6 launched, entry 0 for the stage 6 smoke ini with `autobootlist=First, Second`. A digit does not restart the window, so a late digit followed by silence still launches the highlighted entry at the original deadline. Entries past index 8 cannot be reached by digit in this protocol. The entry cap stays 16, so indexes 9 to 15 stay launchable only through `autobootlist`.
+
+An out of range digit prints `MENU ignore key=<digit>` and polling continues with the highlight unchanged. It does not fail the menu and it does not launch anything by itself. A later Enter or the timeout still launches the highlighted entry. All other bytes, including digit 0, are ignored silently.
+
+Receive goes through a new `uart_t239_try_getc` helper in `bdk/soc/hw_init_t239.c`. It returns the byte at register offset 0 when LSR DR bit 0 is set, and -1 when no byte is ready. The helper assumes DLAB is 0, which the existing init leaves in place since it writes no LCR. No FIFO setup and no UART interrupt setup run in this stage. The QEMU topology1 machine wires one `serial_mm` UARTA at shift 2 with its IRQ unconnected, so polled receive is the only path that model offers.
+
+### Smoke
+
+The smoke FAT volume is a scratch build under `/mnt/data/hekate-stage7-smoke`, not part of the repo. It reuses the stage 6 scratch `struct` builder at the fatgen 128278d constants, the stage 6 ini text with `autobootlist=First, Second`, and the stage 6 dummy payload programs rebuilt from their scratch assembly. The first dummy is 56 bytes and prints `PAYLOAD RUNNING`. The second is 63 bytes and prints `PAYLOAD RUNNING SECOND`. One regenerated 4096 sector FAT volume holds the ini, `FIRST.BIN` and `SECOND.BIN`. It is spliced at FAKECARD byte offset 9437184 into a copy of the stage 6 SD image. The FAKEPAYLD partition bytes and the retired raw window at byte 13631488 are all zero in the smoke image, checked before the runs. The QEMU binary is the topology1 build at sha256 `406d87a8bdb61f81f0babc0c41492c5bff227e06c9bab23a5f08d7989e750e3e`.
+
+Input goes in over `-serial stdio`. A small python harness puts QEMU stdin and stdout on a pty slave, reads guest lines from the pty master, sends a digit only after the prompt line appears, sends Enter only after the highlighted or ignore line appears, and kills QEMU once a payload running line lands. A plain pipe redirect with the pipe held open, `{ printf '2\r'; sleep 12; } | qemu ... -serial stdio ...`, gives the same case 2 lines. The guest lines below drop QEMU stdout noise from the pty and the tty carriage returns. The timeout kill after a positive run is the payload `wfi` park, as in stage 6.
+
+```
+export DEVKITPRO=/opt/devkitpro
+export TMPDIR=/mnt/data/hekate-stage7-tmp
+make BOARD=tegra239 clean
+make BOARD=tegra239 -j4
+timeout 15 /mnt/data/slopemu-work/topology1/build/qemu-system-aarch64 -machine tegra239 -m 512 -display none -serial stdio -kernel build/hekate_t239/hekate_t239.elf -drive file=<sd-stage7.img copy>,format=raw,if=sd,index=3
+```
+
+Case 1, no input. The poll window ends and entry 0 launches.
+
+```
+hekate: Hello!
+SDHCI OK
+GPT partitions=6
+PART FAKEUSER first=2048 last=10239
+PART FAKESYS first=10240 last=14335
+PART FAKESAVE first=14336 last=18431
+PART FAKECARD first=18432 last=22527
+PART FAKEPRF first=22528 last=24575
+PART FAKEPAYLD first=24576 last=26623
+GPT OK
+MENU UART text menu, no display
+MENU config autoboot=1 autobootlist=First, Second
+MENU entries=2
+MENU 0 First filepath=/payloads/first.bin
+MENU 1 Second filepath=/payloads/second.bin
+MENU prompt FAKE keys 1-9 then Enter timeout_ms=3000
+MENU selected index=0 name=First
+PAYLOAD LOADED size=56
+PAYLOAD RUNNING
+```
+
+Case 2, digit 2 then Enter. The digit moves the highlight to the second entry and Enter launches it.
+
+```
+MENU prompt FAKE keys 1-9 then Enter timeout_ms=3000
+MENU highlighted index=1 name=Second
+MENU selected index=1 name=Second
+PAYLOAD LOADED size=63
+PAYLOAD RUNNING SECOND
+```
+
+Case 3, digit 9 with two entries, then Enter. The digit is out of range, the guest prints the ignore line, polling continues, and Enter launches the unchanged highlighted entry 0.
+
+```
+MENU prompt FAKE keys 1-9 then Enter timeout_ms=3000
+MENU ignore key=9
+MENU selected index=0 name=First
+PAYLOAD LOADED size=56
+PAYLOAD RUNNING
+```
+
+The stage 6 autobootlist path keeps its launch behaviour under the timeout. A rerun with the stage 6 `sd-second.img`, whose ini names `Second` in `autobootlist`, and no input at all prints the prompt line, then `MENU selected index=1 name=Second`, `PAYLOAD LOADED size=63` and `PAYLOAD RUNNING SECOND`. The initial highlight comes from `autobootlist` before the poll starts.

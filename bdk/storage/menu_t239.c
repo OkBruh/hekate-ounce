@@ -6,7 +6,8 @@
 
 /*
  * Stage 4 UART text menu parse for BOARD=tegra239, no display,
- * with the stage 5 ini source and the stage 6 FAT payload source.
+ * with the stage 5 ini source, the stage 6 FAT payload source and
+ * the stage 7 FAKE UART key selection added at the end.
  * Reads hekate_ipl.ini from the FAKECARD FAT16 volume through
  * fat_t239.c, parses ini style sections, and prints one MENU line
  * per payload entry on UART. Selection uses the first entry of
@@ -29,16 +30,37 @@
  * value. Stage 6 launches the selected entry filepath file
  * through payload_t239_load_and_jump_from_filepath. Any entry
  * index can launch. The stage 3 raw FAKEPAYLD load is removed.
+ *
+ * Stage 7 FAKE UART key protocol. This protocol is invented for
+ * this machine. It is not a retail claim and not an upstream
+ * Hekate protocol. After the entries print and the autobootlist
+ * value resolves the initial highlighted entry, the menu polls
+ * the board UART for MENU_T239_UART_POLL_MS milliseconds.
+ * Digit keys 1 to 9 move the highlight. Digit d highlights entry
+ * index d minus 1, so key 2 highlights the second entry. A valid
+ * digit prints MENU highlighted with the new index and name.
+ * Carriage return and line feed both count as Enter and launch
+ * the highlighted entry at once. A digit outside the entry count
+ * prints MENU ignore key=<digit> and polling continues with the
+ * highlight unchanged. All other bytes are ignored silently. If
+ * Enter never arrives before the window ends, the highlighted
+ * entry launches anyway. With no keypress at all that is the
+ * stage 6 autobootlist selection, which is entry 0 for the
+ * stage 6 smoke ini. The window is one overall deadline from
+ * the prompt line. A digit does not restart it.
  */
 
 #include <storage/menu_t239.h>
 #include <storage/fat_t239.h>
 #include <storage/payload_t239.h>
 #include <soc/hw_init_t239.h>
+#include <board/tegra239/board_t239.h>
 
 #define MENU_T239_NAME_MAX     32U
 #define MENU_T239_FILEPATH_MAX 64U
 #define MENU_T239_CONFIG_VALUE_MAX 64U
+/* Stage 7 FAKE UART poll window in milliseconds. Invented value. */
+#define MENU_T239_UART_POLL_MS 3000U
 
 struct menu_t239_entry
 {
@@ -301,6 +323,82 @@ static void print_menu_entries(u32 entry_count)
 	}
 }
 
+/*
+ * Generic timer reads for the stage 7 poll window. The frequency
+ * comes from CNTFRQ_EL0 at runtime, with the board fallback tick
+ * when the register reads zero. No timer interrupt or compare
+ * register setup runs. The poll loop compares counter spans only.
+ */
+static u64 menu_t239_timer_freq(void)
+{
+	u64 value = 0;
+
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(value));
+	return (value);
+}
+
+static u64 menu_t239_timer_counter(void)
+{
+	u64 value = 0;
+
+	__asm__ volatile("mrs %0, cntpct_el0" : "=r"(value));
+	return (value);
+}
+
+/*
+ * Stage 7 FAKE UART key poll. See the file header for the full
+ * protocol. Prints the prompt line, then polls until Enter or
+ * until the window ends. Returns the highlighted entry index to
+ * launch. The caller keeps the stage 6 selected and filepath
+ * gates after this returns.
+ */
+static u32 poll_uart_selection(u32 entry_count, u32 selected)
+{
+	u64 freq = menu_t239_timer_freq();
+	u64 limit;
+	u64 start;
+
+	if (freq == 0)
+		freq = (u64)TEGRA239_TICK_FREQ_HZ;
+	limit = freq * (u64)MENU_T239_UART_POLL_MS / 1000U;
+
+	uart_t239_send("MENU prompt FAKE keys 1-9 then Enter timeout_ms=");
+	print_dec32(MENU_T239_UART_POLL_MS);
+	uart_t239_putc('\n');
+
+	start = menu_t239_timer_counter();
+	while ((menu_t239_timer_counter() - start) < limit)
+	{
+		int c = uart_t239_try_getc();
+
+		if (c < 0)
+			continue;
+		if (c == '\r' || c == '\n')
+			break;
+		if (c >= '1' && c <= '9')
+		{
+			u32 index = (u32)(c - '1');
+
+			if (index < entry_count)
+			{
+				selected = index;
+				uart_t239_send("MENU highlighted index=");
+				print_dec32(selected);
+				uart_t239_send(" name=");
+				uart_t239_send(menu_t239_entries[selected].name);
+				uart_t239_putc('\n');
+			}
+			else
+			{
+				uart_t239_send("MENU ignore key=");
+				uart_t239_putc((char)c);
+				uart_t239_putc('\n');
+			}
+		}
+	}
+	return (selected);
+}
+
 int menu_t239_parse_and_launch(sdhci_t239_storage_t *storage)
 {
 	const u8 *ini_buf = NULL;
@@ -378,6 +476,10 @@ int menu_t239_parse_and_launch(sdhci_t239_storage_t *storage)
 				return (fail("autobootlist-not-found"));
 		}
 	}
+
+	/* Stage 7 FAKE UART keys may move the highlight. No keypress
+	 * leaves the stage 6 autobootlist selection in place. */
+	selected = poll_uart_selection(entry_count, selected);
 
 	uart_t239_send("MENU selected index=");
 	print_dec32(selected);

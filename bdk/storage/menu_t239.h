@@ -27,8 +27,16 @@
  * Selection and payload. The [config] section may carry autoboot
  * and autobootlist keys. If autobootlist has a first entry, that
  * name selects the payload entry. Otherwise the first payload
- * section selects. Stage 6 opens the filepath value of the
- * selected entry as a FAT16 file on FAKECARD through fat_t239.c
+ * section selects. Stage 7 then polls the board UART with an
+ * invented FAKE key protocol. Digit keys 1 to 9 highlight entry
+ * index digit minus 1. Enter launches the highlighted entry.
+ * An out of range digit prints MENU ignore key=<digit> and
+ * polling continues. With no Enter in the poll window the
+ * highlighted entry launches, so a run with no keypress keeps
+ * the stage 6 autobootlist selection. The protocol is spelled
+ * out in menu_t239.c and is not a retail claim. Stage 6 opens
+ * the filepath value of the selected entry as a FAT16 file on
+ * FAKECARD through fat_t239.c
  * and launches its bytes through payload_t239.c. Any entry index
  * can launch its own file. The stage 5 unsupported-index stop and
  * the stage 3 raw FAKEPAYLD partition load are removed, with no
