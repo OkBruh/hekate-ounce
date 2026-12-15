@@ -45,6 +45,19 @@
  * SPSR_EL1 and ELR_EL1. The EL2 block now writes SPSR_EL2 and
  * ELR_EL2, sets SP_EL1, and sets HCR_EL2.RW by read, modify, write.
  * Stage 1 polls the UART and installs no vector table yet.
+ *
+ * Stage 3 adds one EL3 vector table. The EL3 entry path below
+ * installs VBAR_EL3 before the drop to EL1. Every vector slot
+ * branches to the payload entry handler at the end of this file.
+ * No code reaches those slots except payload_t239_jump, which is
+ * stage 3 loader code running at EL1. It issues SMC, the exception
+ * is taken to EL3, and the handler zeroes x0 to x30, masks DAIF
+ * and branches to the stage 3 payload entry address. Stepping up
+ * an EL that way by SMC is the stage 3 QEMU harness contract. It
+ * is invented for this machine and does not describe upstream
+ * Hekate payload launch. The EL3 vector install assumes the proven
+ * harness entry at EL3. The EL2 and EL1 entry paths above set no
+ * VBAR_EL3, and the QEMU harness for this machine enters at EL3.
  */
 _start:
 	/* Park non-primary cores first, at whichever EL entry arrived.
@@ -73,6 +86,12 @@ _start:
 	 * never dereferenced here. The EL1 entry sets SP_EL1 itself
 	 * before any stack use. */
 	msr DAIFSet, #0xf
+
+	/* Stage 3. Install the EL3 vector table the payload jump
+	 * uses. The address comes from adr in this section, so no
+	 * stack is used on this path, same as the drops below. */
+	adr x10, .Lel3_vectors
+	msr VBAR_EL3, x10
 
 	mov x10, #0x401
 	msr SCR_EL3, x10
@@ -131,6 +150,41 @@ _start:
 
 .Lcall_main:
 	bl main_t239
+	b .Lpark
+
+/*
+ * Stage 3 payload jump. Called from EL1 loader code with the
+ * payload entry address in x0 and the loaded size in x1.
+ * Cleans the data cache to the point of coherency and invalidates
+ * the instruction cache for each 64 byte line of the loaded range,
+ * then barriers and masks DAIF. The SMC is taken to EL3 at the
+ * vector installed above. The handler there zeroes x0 to x30 and
+ * branches to the payload, so the payload never sees the loader
+ * register values below. If this function ever returns here, it
+ * parks. This function never returns to its caller.
+ */
+	.global payload_t239_jump
+	.type payload_t239_jump, %function
+payload_t239_jump:
+	mov x9, x0
+	add x10, x0, x1
+
+.Lpayload_cache_loop:
+	cmp x9, x10
+	b.hs .Lpayload_jump_smc
+	dc cvac, x9
+	ic ivau, x9
+	add x9, x9, #64
+	b .Lpayload_cache_loop
+
+.Lpayload_jump_smc:
+	dsb sy
+	msr daifset, #0xf
+	smc #0
+
+.Lpayload_jump_park:
+	wfe
+	b .Lpayload_jump_park
 
 .Lpark:
 	wfe
@@ -139,3 +193,59 @@ _start:
 	/* main_t239 halts itself. If it ever returns, spin here too. */
 .Lhalt:
 	b .Lhalt
+
+/*
+ * Stage 3 EL3 vector table and payload entry handler. The table
+ * needs 0x800 byte alignment and 16 slots of 0x80 bytes. Every
+ * slot reaches the handler. DAIF is masked on entry to the jump,
+ * so only the synchronous SMC slot is expected to run. The handler
+ * zeroes x0 to x30, masks DAIF again at EL3 and branches to the
+ * payload entry address the linker defines as
+ * payload_t239_entry_abs. The Makefile sets that symbol to
+ * 0x80000000, the TEGRA239_PAYLOAD_LOAD_ADDR value in
+ * memory_map_t239.h. No stack is touched here. The payload stack
+ * pointer is whatever EL3 entry left, and a payload that needs a
+ * stack installs its own. The stage 3 dummy payload uses none.
+ */
+	.balign 0x800
+.Lel3_vectors:
+	.rept 16
+	b .Lel3_payload_entry
+	.balign 0x80
+	.endr
+
+.Lel3_payload_entry:
+	msr daifset, #0xf
+	mov x0, #0
+	mov x1, #0
+	mov x2, #0
+	mov x3, #0
+	mov x4, #0
+	mov x5, #0
+	mov x6, #0
+	mov x7, #0
+	mov x8, #0
+	mov x9, #0
+	mov x10, #0
+	mov x11, #0
+	mov x12, #0
+	mov x13, #0
+	mov x14, #0
+	mov x15, #0
+	mov x16, #0
+	mov x17, #0
+	mov x18, #0
+	mov x19, #0
+	mov x20, #0
+	mov x21, #0
+	mov x22, #0
+	mov x23, #0
+	mov x24, #0
+	mov x25, #0
+	mov x26, #0
+	mov x27, #0
+	mov x28, #0
+	mov x29, #0
+	mov x30, #0
+	isb
+	b payload_t239_entry_abs

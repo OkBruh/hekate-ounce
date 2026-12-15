@@ -21,4 +21,14 @@
  */
 int gpt_t239_print(sdhci_t239_storage_t *storage);
 
+/*
+ * Stage 3 accessor. Parses the same GPT with the same checks and
+ * failure prints as gpt_t239_print, without the partition lines.
+ * index is a 0-based GPT entry array index. On success it stores
+ * that entry first and last LBA and returns 0. It returns nonzero
+ * when the index is out of range or the entry is not a used entry
+ * under the entry_used rule in gpt_t239.c.
+ */
+int gpt_t239_get_partition(sdhci_t239_storage_t *storage, u32 index, u64 *first_lba, u64 *last_lba);
+
 #endif

@@ -62,11 +62,15 @@
  * real device and a proven RAM window. Stage 2 polls SDHCI with
  * PIO and needs no DMA buffer.
  *
- * Payload load address is an open decision for stage 3. Upstream
+ * Payload load address was an open decision for stage 3. Upstream
  * EXT_PAYLOAD_ADDR 0xC0000000 is impossible at 512MiB, since DRAM
- * ends at 0xA0000000. Stage 3 chooses a scratch window inside this
- * trimmed map and records it here. No payload address is defined
- * in stage 0.
+ * ends at 0xA0000000. Stage 3 chooses DRAM_START, 0x80000000, with
+ * a 2MiB cap below. The cap ends at 0x80200000, TEGRA239_IPL_LOAD_ADDR,
+ * so the payload window touches the IPL window and does not overlap
+ * it. The window sits below the IPL heap start as well.
  */
+
+#define TEGRA239_PAYLOAD_LOAD_ADDR DRAM_START /* stage 3 choice: DRAM base, 0x80000000, invented for this machine */
+#define TEGRA239_PAYLOAD_MAX_SIZE  0x200000U  /* stage 3 choice: 2MiB cap, ends where the IPL loads */
 
 #endif

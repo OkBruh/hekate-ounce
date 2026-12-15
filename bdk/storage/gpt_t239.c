@@ -123,13 +123,19 @@ static int entry_used(const gpt_entry_t *entry, const gpt_header_t *header)
 	return 1;
 }
 
-int gpt_t239_print(sdhci_t239_storage_t *storage)
+/*
+ * Shared parse for the stage 2 print path and the stage 3 accessor.
+ * Reads and checks the protective MBR, the GPT header and the entry
+ * array into the static buffers above. Prints GPT FAIL with the
+ * stage name on failure and returns nonzero. Prints nothing on
+ * success.
+ */
+static int gpt_t239_parse(sdhci_t239_storage_t *storage)
 {
 	const u8 *header_bytes;
 	u32 header_size;
 	u32 entries_bytes;
 	u32 i;
-	u32 used = 0;
 
 	if (storage == NULL)
 		return fail("storage-null");
@@ -199,6 +205,37 @@ int gpt_t239_print(sdhci_t239_storage_t *storage)
 
 	if (crc32_of((const u8 *)gpt_buf.entries, entries_bytes) != gpt_buf.header.part_ents_crc32)
 		return fail("entries-crc");
+
+	return 0;
+}
+
+int gpt_t239_get_partition(sdhci_t239_storage_t *storage, u32 index, u64 *first_lba, u64 *last_lba)
+{
+	const gpt_entry_t *entry;
+
+	if (first_lba == NULL || last_lba == NULL)
+		return fail("partition-null");
+	if (gpt_t239_parse(storage) != 0)
+		return -1;
+	if (index >= gpt_buf.header.num_part_ents)
+		return fail("partition-index");
+
+	entry = &gpt_buf.entries[index];
+	if (!entry_used(entry, &gpt_buf.header))
+		return fail("partition-unused");
+
+	*first_lba = entry->lba_start;
+	*last_lba = entry->lba_end;
+	return 0;
+}
+
+int gpt_t239_print(sdhci_t239_storage_t *storage)
+{
+	u32 i;
+	u32 used = 0;
+
+	if (gpt_t239_parse(storage) != 0)
+		return -1;
 
 	for (i = 0; i < gpt_buf.header.num_part_ents; i++)
 	{
