@@ -179,9 +179,8 @@ int create_config_entry()
 		ini_free(&ini_sections);
 	}
 
-	f_close(&fp);
-
-	return 0;
+	int error = f_error(&fp);
+	return f_close(&fp) || error;
 }
 
 int create_nyx_config_entry(bool force_unmount)
@@ -247,10 +246,11 @@ int create_nyx_config_entry(bool force_unmount)
 
 	f_puts("\n", &fp);
 
-	f_close(&fp);
+	int error = f_error(&fp);
+	error |= f_close(&fp);
 
 	if (force_unmount || !sd_mounted)
 		sd_unmount();
 
-	return 0;
+	return error;
 }

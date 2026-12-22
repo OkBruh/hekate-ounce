@@ -840,7 +840,12 @@ static lv_res_t _create_change_emummc_window(lv_obj_t *btn_caller)
 	mbr_t *mbr = (mbr_t *)malloc(sizeof(mbr_t));
 	char *path = malloc(512);
 
+#ifdef BOARD_TEGRA239
+	/* The launcher creates a FAT superfloppy, without a partition table. */
+	memset(mbr, 0, sizeof(*mbr));
+#else
 	sdmmc_storage_read(&sd_storage, 0, 1, mbr);
+#endif
 
 	memset(emummc_img->part_path, 0, 3 * 128);
 
@@ -1114,7 +1119,11 @@ lv_res_t create_win_emummc_tools(lv_obj_t *btn)
 	}
 	else
 	{
+		#ifdef BOARD_TEGRA239
+		lv_label_set_static_text(label_txt2, "emuMMC is disabled. Internal NAND is unavailable.\n\n\n");
+#else
 		lv_label_set_static_text(label_txt2, "emuMMC is disabled and eMMC will be used for boot.\n\n\n");
+#endif
 	}
 
 	if (emu_info.path)
@@ -1170,7 +1179,12 @@ lv_res_t create_win_emummc_tools(lv_obj_t *btn)
 	lv_btn_set_fit(btn3, true, true);
 	lv_label_set_static_text(label_btn, SYMBOL_DRIVE"  Create emuMMC");
 	lv_obj_align(btn3, line_sep, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 4);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_action(btn3, LV_BTN_ACTION_CLICK, NULL);
+	lv_btn_set_state(btn3, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn3, LV_BTN_ACTION_CLICK, _create_mbox_emummc_create);
+#endif
 
 	lv_obj_t *label_txt4 = lv_label_create(h2, NULL);
 	lv_label_set_recolor(label_txt4, true);
@@ -1187,7 +1201,11 @@ lv_res_t create_win_emummc_tools(lv_obj_t *btn)
 	lv_label_set_static_text(label_btn, SYMBOL_SHUFFLE"  Migrate emuMMC");
 	lv_obj_align(btn4, label_txt4, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 2);
 	lv_btn_set_action(btn4, LV_BTN_ACTION_CLICK, NULL);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn4, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn4, LV_BTN_ACTION_CLICK, _create_mbox_emummc_migrate);
+#endif
 
 	label_txt4 = lv_label_create(h2, NULL);
 	lv_label_set_recolor(label_txt4, true);

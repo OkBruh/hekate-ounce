@@ -841,6 +841,16 @@ static lv_res_t _create_window_usb_tools(lv_obj_t *parent)
 	lv_obj_set_style(label_txt4, &hint_small_style);
 	lv_obj_align(label_txt4, btn4, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 3);
 */
+#ifdef BOARD_TEGRA239
+	/* There is no USB gadget transport on this board. */
+	lv_obj_t *endpoints[] = {btn1, btn_gpp, btn_boot0, btn_boot1, btn_emu_gpp,
+	                         btn_emu_boot0, btn_emu_boot1, btn_write_access, btn3};
+	for (unsigned i = 0; i < sizeof(endpoints) / sizeof(endpoints[0]); i++)
+	{
+		lv_obj_set_click(endpoints[i], false);
+		lv_btn_set_state(endpoints[i], LV_BTN_STATE_INA);
+	}
+#endif
 	return LV_RES_OK;
 }
 
@@ -1600,8 +1610,12 @@ static void _create_tab_tools_emmc_sd_usb(lv_theme_t *th, lv_obj_t *parent)
 	lv_btn_set_fit(btn3, true, true);
 	lv_label_set_static_text(label_btn, SYMBOL_SD"  Partition SD Card");
 	lv_obj_align(btn3, line_sep, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 4);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn3, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn3, LV_BTN_ACTION_CLICK, create_window_sd_partition_manager);
 	lv_btn_set_action(btn3, LV_BTN_ACTION_LONG_PR, create_window_emmc_partition_manager);
+#endif
 
 	lv_obj_t *label_txt4 = lv_label_create(h2, NULL);
 	lv_label_set_recolor(label_txt4, true);
@@ -1677,7 +1691,11 @@ static void _create_tab_tools_arc_rcm_pkg12(lv_theme_t *th, lv_obj_t *parent)
 	label_btn = lv_label_create(btn2, NULL);
 	lv_label_set_static_text(label_btn, SYMBOL_KEYBOARD"  Calibrate Touchscreen");
 	lv_obj_align(btn2, label_txt2, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 2);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn2, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn2, LV_BTN_ACTION_CLICK, _create_mbox_fix_touchscreen);
+#endif
 
 	label_txt2 = lv_label_create(h1, NULL);
 	lv_label_set_recolor(label_txt2, true);
@@ -1717,6 +1735,11 @@ static void _create_tab_tools_arc_rcm_pkg12(lv_theme_t *th, lv_obj_t *parent)
 	lv_label_set_recolor(label_btn, true);
 	lv_label_set_text(label_btn, SYMBOL_REFRESH"  AutoRCM #00FFC9   ON #");
 	lv_obj_align(btn3, line_sep, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 4);
+#ifdef BOARD_TEGRA239
+	lv_label_set_text(label_btn, SYMBOL_REFRESH"  AutoRCM   N/A");
+	lv_btn_set_action(btn3, LV_BTN_ACTION_CLICK, NULL);
+	lv_btn_set_state(btn3, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn3, LV_BTN_ACTION_CLICK, _create_mbox_autorcm_status);
 
 	// Set default state for AutoRCM and lock it out if patched unit.
@@ -1731,10 +1754,14 @@ static void _create_tab_tools_arc_rcm_pkg12(lv_theme_t *th, lv_obj_t *parent)
 		lv_obj_set_click(btn3, false);
 		lv_btn_set_state(btn3, LV_BTN_STATE_INA);
 	}
+#endif
 	autorcm_btn = btn3;
 
 	char *txt_buf = (char *)malloc(SZ_4K);
 
+#ifdef BOARD_TEGRA239
+	strcpy(txt_buf, "AutoRCM is unavailable on Ounce.\n\n\n");
+#else
 	s_printf(txt_buf,
 		"Allows you to enter RCM without using #C7EA46 VOL+# & #C7EA46 HOME# (jig).\n"
 		"#FF8000 It can restore all versions of AutoRCM whenever requested.#\n"
@@ -1744,6 +1771,7 @@ static void _create_tab_tools_arc_rcm_pkg12(lv_theme_t *th, lv_obj_t *parent)
 	if (h_cfg.rcm_patched)
 		strcat(txt_buf, " #FF8000 This is disabled because this unit is patched!#");
 
+#endif
 	lv_obj_t *label_txt4 = lv_label_create(h2, NULL);
 	lv_label_set_recolor(label_txt4, true);
 	lv_label_set_text(label_txt4, txt_buf);
@@ -1761,7 +1789,11 @@ static void _create_tab_tools_arc_rcm_pkg12(lv_theme_t *th, lv_obj_t *parent)
 	label_btn = lv_label_create(btn4, NULL);
 	lv_label_set_static_text(label_btn, SYMBOL_MODULES"  Dump Package1/2");
 	lv_obj_align(btn4, label_txt4, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 2);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn4, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn4, LV_BTN_ACTION_CLICK, _create_window_dump_pk12_tool);
+#endif
 
 	label_txt2 = lv_label_create(h2, NULL);
 	lv_label_set_recolor(label_txt2, true);
@@ -1776,7 +1808,7 @@ void create_tab_tools(lv_theme_t *th, lv_obj_t *parent)
 {
 	lv_obj_t *tv = lv_tabview_create(parent, NULL);
 
-	lv_obj_set_size(tv, LV_HOR_RES, 572);
+	lv_obj_set_size(tv, LV_HOR_RES, LV_DPI * 572 / 100);
 
 	static lv_style_t tabview_style;
 	lv_style_copy(&tabview_style, th->tabview.btn.rel);

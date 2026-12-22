@@ -51,12 +51,18 @@
  *===================*/
 
 /* Horizontal and vertical resolution of the library.*/
+#ifdef BOARD_TEGRA239
+#define LV_HOR_RES          NYX_NATIVE_WIDTH
+#define LV_VER_RES          NYX_NATIVE_HEIGHT
+#define LV_DPI              150
+#else
 #define LV_HOR_RES          (1280)
 #define LV_VER_RES          (720)
 
 /* Dot Per Inch: used to initialize default sizes. E.g. a button with width = LV_DPI / 2 -> half inch wide
  * (Not so important, you can adjust it to modify default sizes and spaces)*/
 #define LV_DPI              100
+#endif
 
 /* Enable anti-aliasing (lines, and radiuses will be smoothed) */
 #define LV_ANTIALIAS        1       /*1: Enable anti-aliasing*/

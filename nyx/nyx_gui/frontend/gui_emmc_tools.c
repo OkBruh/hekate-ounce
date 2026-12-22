@@ -465,5 +465,14 @@ lv_res_t create_window_backup_restore_tool(lv_obj_t *btn)
 		sd_emummc_raw, SYMBOL_SD" SD emuMMC Raw Partition", _emmc_backup_buttons_raw_toggle, false);
 	emmc_btn_ctxt.raw_emummc = false;
 
+#ifdef BOARD_TEGRA239
+	lv_obj_t *targets[] = {btn1, btn2, btn3, emmc_btn_ctxt.emmc_usr, sd_emummc_raw};
+	for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
+	{
+		if (!targets[i]) continue;
+		lv_obj_set_click(targets[i], false);
+		lv_btn_set_state(targets[i], LV_BTN_STATE_INA);
+	}
+#endif
 	return LV_RES_OK;
 }

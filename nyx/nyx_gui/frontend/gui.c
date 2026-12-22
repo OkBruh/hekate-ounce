@@ -85,13 +85,16 @@ static jc_lv_driver_t jc_drv_ctx;
 
 gui_status_bar_ctx status_bar;
 
+/* Original Nyx design coordinates, converted before widget layout. */
+#define NYX_PX(n) ((n) * LV_DPI / 100)
+
 static void _nyx_disp_init()
 {
 	vic_surface_t vic_sfc;
 	vic_sfc.src_buf  = NYX_FB2_ADDRESS;
 	vic_sfc.dst_buf  = NYX_FB_ADDRESS;
-	vic_sfc.width    = 1280;
-	vic_sfc.height   = 720;
+	vic_sfc.width    = LV_HOR_RES;
+	vic_sfc.height   = LV_VER_RES;
 	vic_sfc.pix_fmt  = VIC_PIX_FORMAT_X8R8G8B8;
 	vic_sfc.rotation = VIC_ROTATION_270;
 
@@ -210,12 +213,12 @@ static void _save_fb_to_bmp()
 	u8 *bitmap = malloc(file_size);
 	u32 *fb = malloc(NYX_FB_SZ);
 	u32 *fb_ptr = (u32 *)NYX_FB2_ADDRESS;
-	u32 line_bytes = 1280 * sizeof(u32);
+	u32 line_bytes = LV_HOR_RES * sizeof(u32);
 
 	// Reconstruct FB for bottom-top, landscape bmp. No rotation.
-	for (int y = 719; y > -1; y--)
+	for (int y = LV_VER_RES - 1; y > -1; y--)
 	{
-		memcpy(&fb[y * 1280], fb_ptr, line_bytes);
+		memcpy(&fb[y * LV_HOR_RES], fb_ptr, line_bytes);
 		fb_ptr += line_bytes / sizeof(u32);
 	}
 
@@ -261,8 +264,8 @@ static void _save_fb_to_bmp()
 	bmp->rsvd     = 0;
 	bmp->data_off = 0x36;
 	bmp->hdr_size = 40;
-	bmp->width    = 1280;
-	bmp->height   = 720;
+	bmp->width    = LV_HOR_RES;
+	bmp->height   = LV_VER_RES;
 	bmp->planes   = 1;
 	bmp->pxl_bits = 32;
 	bmp->comp     = 0;
@@ -312,9 +315,13 @@ exit:
 static void _disp_fb_flush(int32_t x1, int32_t y1, int32_t x2, int32_t y2, const lv_color_t *color_p)
 {
 	// Draw to intermediate non-rotated framebuffer.
-	gfx_set_rect_pitch((u32 *)NYX_FB2_ADDRESS, (u32 *)color_p, 1280, x1, y1, x2, y2);
+	gfx_set_rect_pitch((u32 *)NYX_FB2_ADDRESS, (u32 *)color_p, LV_HOR_RES, x1, y1, x2, y2);
 
-	// Rotate and copy to visible framebuffer.
+	#ifdef BOARD_TEGRA239
+	extern void ounce_dirty(u32 x1, u32 y1, u32 x2, u32 y2);
+	ounce_dirty(x1, y1, x2, y2);
+#endif
+	// Present the updated framebuffer.
 	if (disp_init_done)
 		vic_compose();
 
@@ -569,13 +576,13 @@ console:
 	// Ensure value inside screen limits.
 	if (jc_drv_ctx.pos_x < 0)
 		jc_drv_ctx.pos_x = 0;
-	else if (jc_drv_ctx.pos_x > 1279)
-		jc_drv_ctx.pos_x = 1279;
+	else if (jc_drv_ctx.pos_x >= LV_HOR_RES)
+		jc_drv_ctx.pos_x = LV_HOR_RES - 1;
 
 	if (jc_drv_ctx.pos_y < 0)
 		jc_drv_ctx.pos_y = 0;
-	else if (jc_drv_ctx.pos_y > 719)
-		jc_drv_ctx.pos_y = 719;
+	else if (jc_drv_ctx.pos_y >= LV_VER_RES)
+		jc_drv_ctx.pos_y = LV_VER_RES - 1;
 
 	// Set cursor position.
 	data->point.x = jc_drv_ctx.pos_x;
@@ -902,6 +909,44 @@ static bool launch_logs_enable = false;
 
 static void _launch_hos(u8 autoboot, u8 autoboot_list)
 {
+#ifdef BOARD_TEGRA239
+	extern void ounce_launch(const char *path);
+	LIST_INIT(sections);
+	const char *file = autoboot_list ? "bootloader/ini" : "bootloader/hekate_ipl.ini";
+	const char *path = NULL;
+	bool stock = false;
+	if (!ini_parse(&sections, file, autoboot_list))
+	{
+		LIST_FOREACH_ENTRY(ini_sec_t, sec, &sections, link)
+		{
+			if (sec->type != INI_CHOICE || !strcmp(sec->name, "config") || --autoboot)
+				continue;
+			LIST_FOREACH_ENTRY(ini_kv_t, kv, &sec->kvs, link)
+			{
+				if (!strcmp(kv->key, "payload"))
+					path = kv->val;
+				else if (!strcmp(kv->key, "stock"))
+					stock = atoi(kv->val) == 1;
+			}
+			break;
+		}
+	}
+	if (stock && !path)
+	{
+		extern void ounce_boot_stock(void);
+		lv_obj_t *win = nyx_create_standard_window("Stock", NULL);
+		lv_obj_t *msg = lv_label_create(win, NULL);
+		lv_label_set_text(msg, "Starting Horizon on Mesosphere.");
+		lv_refr_now();
+		ounce_boot_stock();
+		lv_label_set_text(msg,
+			"Cannot load Mesosphere. Check HOS_IMAGE and HOS_DIR/ounce-hostfs.cfg.");
+	}
+	else
+		ounce_launch(path);
+	ini_free(&sections);
+	return;
+#endif
 	b_cfg->boot_cfg = BOOT_CFG_AUTOBOOT_EN;
 	if (launch_logs_enable)
 		b_cfg->boot_cfg |= BOOT_CFG_FROM_LAUNCH;
@@ -917,12 +962,49 @@ static void _launch_hos(u8 autoboot, u8 autoboot_list)
 	(*main_ptr)();
 }
 
+#ifdef BOARD_TEGRA239
+static lv_task_t *ounce_boot_task;
+
+static lv_res_t ounce_cancel_boot(lv_obj_t *btns, const char *txt)
+{
+	if (ounce_boot_task)
+		lv_task_del(ounce_boot_task);
+	ounce_boot_task = NULL;
+	return nyx_mbox_action(btns, txt);
+}
+
+static void ounce_boot_entry(void *overlay)
+{
+	ounce_boot_task = NULL;
+	lv_obj_del(overlay);
+	_launch_hos(h_cfg.autoboot, h_cfg.autoboot_list);
+}
+
+static void ounce_schedule_boot(void)
+{
+	if (!h_cfg.autoboot) return;
+	static const char *buttons[] = { "Cancel autoboot", "" };
+	lv_obj_t *overlay = lv_obj_create(lv_scr_act(), NULL);
+	lv_obj_set_style(overlay, &mbox_darken);
+	lv_obj_set_size(overlay, LV_HOR_RES, LV_VER_RES);
+	lv_obj_t *box = lv_mbox_create(overlay, NULL);
+	lv_obj_set_width(box, LV_HOR_RES / 2);
+	lv_mbox_set_text(box, "Starting the selected AArch64 payload...");
+	lv_mbox_add_btns(box, buttons, ounce_cancel_boot);
+	lv_obj_align(box, NULL, LV_ALIGN_CENTER, 0, 0);
+	u32 seconds = h_cfg.bootwait <= 20 ? h_cfg.bootwait : 3;
+	ounce_boot_task = lv_task_create(ounce_boot_entry, seconds * 1000, LV_TASK_PRIO_LOWEST, overlay);
+	lv_task_once(ounce_boot_task);
+}
+#endif
+
 void reload_nyx(lv_obj_t *obj, bool force)
 {
 	if (!force)
 	{
 		sd_mount();
 
+#ifndef BOARD_TEGRA239
 		// Check that Nyx still exists.
 		if (f_stat("bootloader/sys/nyx.bin", NULL))
 		{
@@ -936,6 +1018,7 @@ void reload_nyx(lv_obj_t *obj, bool force)
 
 			return;
 		}
+#endif
 	}
 
 	b_cfg->boot_cfg = BOOT_CFG_AUTOBOOT_EN;
@@ -1083,6 +1166,12 @@ static lv_res_t _create_mbox_reboot_ofw()
 
 static lv_res_t _reboot_action(lv_obj_t *btns, const char *txt)
 {
+#ifdef BOARD_TEGRA239
+	if (!lv_btnm_get_pressed(btns))
+		power_set_state(POWER_OFF_REBOOT);
+	return nyx_mbox_action(btns, txt);
+#endif
+
 	u32 btnidx = lv_btnm_get_pressed(btns);
 
 	u8 dram_id     = fuse_read_dramid(true);
@@ -1131,9 +1220,13 @@ static lv_res_t _create_mbox_reload(lv_obj_t *btn)
 	lv_mbox_set_recolor_text(mbox, true);
 	lv_obj_set_width(mbox, LV_HOR_RES * 4 / 10);
 
+#ifdef BOARD_TEGRA239
+	lv_mbox_set_text(mbox, "Reload the embedded Nyx and read saved settings?");
+#else
 	lv_mbox_set_text(mbox, "#FF8000 Do you really want#\n#FF8000 to reload hekate & Nyx?#\n\n"
 		"This also checks\n#96FF00 bootloader/update.bin#\nfor hekate updates");
 
+#endif
 	lv_mbox_add_btns(mbox, mbox_btn_map, reload_action);
 
 	lv_obj_align(mbox, NULL, LV_ALIGN_CENTER, 0, 0);
@@ -1148,6 +1241,13 @@ static lv_res_t _create_mbox_reboot(lv_obj_t *btn)
 	lv_obj_set_style(dark_bg, &mbox_darken);
 	lv_obj_set_size(dark_bg, LV_HOR_RES, LV_VER_RES);
 
+#ifdef BOARD_TEGRA239
+	static const char *map[] = { "\221Reboot", "\221Cancel", "" };
+	lv_obj_t *mbox = lv_mbox_create(dark_bg, NULL);
+	lv_obj_set_width(mbox, LV_HOR_RES / 2);
+	lv_mbox_set_text(mbox, "Restart the emulated console?");
+	lv_mbox_add_btns(mbox, map, _reboot_action);
+#else
 	static const char * mbox_btn_map[] = { "\221OFW", "\221RCM", "\221Cancel", "" };
 	static const char * mbox_btn_map_autorcm[] = { "\261OFW", "\221RCM", "\221Cancel", "" };
 	static const char * mbox_btn_map_patched[] = { "\221OFW", "\221Normal", "\221Cancel", "" };
@@ -1167,6 +1267,7 @@ static lv_res_t _create_mbox_reboot(lv_obj_t *btn)
 	else
 		lv_mbox_add_btns(mbox, !h_cfg.autorcm_enabled ? mbox_btn_map : mbox_btn_map_autorcm, _reboot_action);
 
+#endif
 	lv_obj_align(mbox, NULL, LV_ALIGN_CENTER, 0, 0);
 	lv_obj_set_top(mbox, true);
 
@@ -1461,7 +1562,7 @@ static lv_res_t _create_mbox_payloads(lv_obj_t *btn)
 	u32 i = 0;
 	if (filelist)
 	{
-		while (true)
+		while (i < DIR_MAX_ENTRIES)
 		{
 			if (!filelist->name[i])
 				break;
@@ -1471,6 +1572,10 @@ static lv_res_t _create_mbox_payloads(lv_obj_t *btn)
 		free(filelist);
 	}
 
+#ifdef BOARD_TEGRA239
+	if (!i)
+		lv_mbox_set_text(mbox, "No files in bootloader/payloads. Add a trusted raw AArch64 binary to the SD image.");
+#endif
 out_end:
 	lv_mbox_add_btns(mbox, mbox_btn_map, nyx_mbox_action);
 
@@ -1704,7 +1809,7 @@ static lv_res_t _create_window_home_launch(lv_obj_t *btn)
 	launch_logs_enable = false;
 
 	lv_cont_set_fit(lv_page_get_scrl(lv_win_get_content(win)), false, false);
-	lv_page_set_scrl_height(lv_win_get_content(win), 572);
+	lv_page_set_scrl_height(lv_win_get_content(win), NYX_PX(572));
 
 	lv_btn_ext_t * ext;
 	lv_obj_t *btn_boot_entry;
@@ -1718,8 +1823,8 @@ static lv_res_t _create_window_home_launch(lv_obj_t *btn)
 	// Create first Button.
 	btn_boot_entry = lv_btn_create(win, NULL);
 	launch_ctxt.btn[0] = btn_boot_entry;
-	lv_obj_set_size(btn_boot_entry, 200, 200);
-	lv_obj_set_pos(btn_boot_entry, launch_button_pos[0].btn_x, launch_button_pos[0].btn_y);
+	lv_obj_set_size(btn_boot_entry, NYX_PX(200), NYX_PX(200));
+	lv_obj_set_pos(btn_boot_entry, NYX_PX(launch_button_pos[0].btn_x), NYX_PX(launch_button_pos[0].btn_y));
 	lv_obj_set_opa_scale(btn_boot_entry, LV_OPA_0);
 	lv_obj_set_opa_scale_enable(btn_boot_entry, true);
 	lv_btn_set_layout(btn_boot_entry, LV_LAYOUT_OFF);
@@ -1732,8 +1837,8 @@ static lv_res_t _create_window_home_launch(lv_obj_t *btn)
 
 	lv_cont_set_fit(boot_entry_lbl_cont, false, false);
 	lv_cont_set_layout(boot_entry_lbl_cont, LV_LAYOUT_CENTER);
-	lv_obj_set_size(boot_entry_lbl_cont, 238, 20);
-	lv_obj_set_pos(boot_entry_lbl_cont, launch_button_pos[0].lbl_x, launch_button_pos[0].lbl_y);
+	lv_obj_set_size(boot_entry_lbl_cont, NYX_PX(238), NYX_PX(20));
+	lv_obj_set_pos(boot_entry_lbl_cont, NYX_PX(launch_button_pos[0].lbl_x), NYX_PX(launch_button_pos[0].lbl_y));
 	lv_obj_set_style(boot_entry_lbl_cont, &btn_label_home_transp);
 
 	// Create the rest of the buttons.
@@ -1741,11 +1846,11 @@ static lv_res_t _create_window_home_launch(lv_obj_t *btn)
 	{
 		btn_boot_entry = lv_btn_create(win, btn_boot_entry);
 		launch_ctxt.btn[btn_idx] = btn_boot_entry;
-		lv_obj_set_pos(btn_boot_entry, launch_button_pos[btn_idx].btn_x, launch_button_pos[btn_idx].btn_y);
+		lv_obj_set_pos(btn_boot_entry, NYX_PX(launch_button_pos[btn_idx].btn_x), NYX_PX(launch_button_pos[btn_idx].btn_y));
 
 		boot_entry_lbl_cont = lv_cont_create(win, boot_entry_lbl_cont);
 		boot_entry_label = lv_label_create(boot_entry_lbl_cont, boot_entry_label);
-		lv_obj_set_pos(boot_entry_lbl_cont, launch_button_pos[btn_idx].lbl_x, launch_button_pos[btn_idx].lbl_y);
+		lv_obj_set_pos(boot_entry_lbl_cont, NYX_PX(launch_button_pos[btn_idx].lbl_x), NYX_PX(launch_button_pos[btn_idx].lbl_y));
 		launch_ctxt.label[btn_idx] = boot_entry_label;
 	}
 
@@ -1789,7 +1894,7 @@ ini_parsing:
 	u32 entry_idx = 1;
 	LIST_FOREACH_ENTRY(ini_sec_t, ini_sec, &ini_sections, link)
 	{
-		if (!strcmp(ini_sec->name, "config") || (ini_sec->type != INI_CHOICE))
+		if (ini_sec->type != INI_CHOICE || !strcmp(ini_sec->name, "config"))
 			continue;
 
 		icon_path = NULL;
@@ -1894,17 +1999,17 @@ ini_parsing:
 
 		// Add button mask/radius and align icon.
 		lv_obj_t *btns = lv_btn_create(launch_ctxt.btn[curr_btn_idx], NULL);
-		u32 btn_width = 200;
-		u32 btn_height = 200;
+		u32 btn_width = NYX_PX(200);
+		u32 btn_height = NYX_PX(200);
 		if (img_noborder)
 		{
 			btn_width = bmp->header.w + 4;
 			btn_height = bmp->header.h + 4;
 
-			if (btn_width > 200)
-				btn_width = 200;
-			if (btn_height > 200)
-				btn_height = 200;
+			if (btn_width > NYX_PX(200))
+				btn_width = NYX_PX(200);
+			if (btn_height > NYX_PX(200))
+				btn_height = NYX_PX(200);
 
 			lv_btn_set_style(launch_ctxt.btn[curr_btn_idx], LV_BTN_STYLE_REL, &btn_home_noborder_rel);
 			lv_btn_set_style(launch_ctxt.btn[curr_btn_idx], LV_BTN_STYLE_PR,  &btn_home_noborder_rel);
@@ -1943,7 +2048,7 @@ ini_parsing:
 		lv_obj_set_opa_scale(launch_ctxt.label[curr_btn_idx], LV_OPA_COVER);
 
 		// Set rolling text if name is too big.
-		int max_label_size = 238 - (n_cfg.entries_5_col ? 12 : 0);
+		int max_label_size = NYX_PX(238) - (n_cfg.entries_5_col ? 12 : 0);
 		if (lv_obj_get_width(launch_ctxt.label[curr_btn_idx]) > max_label_size)
 		{
 			lv_label_set_long_mode(launch_ctxt.label[curr_btn_idx], LV_LABEL_LONG_ROLL);
@@ -2003,7 +2108,7 @@ static void _create_tab_home(lv_theme_t *th, lv_obj_t *parent)
 {
 	lv_page_set_scrl_layout(parent, LV_LAYOUT_OFF);
 	lv_page_set_scrl_fit(parent, false, false);
-	lv_page_set_scrl_height(parent, 592);
+	lv_page_set_scrl_height(parent, NYX_PX(592));
 
 	char btn_colored_text[64];
 
@@ -2012,13 +2117,13 @@ static void _create_tab_home(lv_theme_t *th, lv_obj_t *parent)
 	lv_label_set_recolor(label_brand, true);
 	s_printf(btn_colored_text, "%s%s", text_color, " hekate#");
 	lv_label_set_text(label_brand, btn_colored_text);
-	lv_obj_set_pos(label_brand, 50, 48);
+	lv_obj_set_pos(label_brand, NYX_PX(50), NYX_PX(48));
 
 	// Set tagline label.
 	lv_obj_t *label_tagline = lv_label_create(parent, NULL);
 	lv_obj_set_style(label_tagline, &hint_small_style_white);
 	lv_label_set_static_text(label_tagline, "THE ALL IN ONE BOOTLOADER FOR ALL YOUR NEEDS");
-	lv_obj_set_pos(label_tagline, 50, 82);
+	lv_obj_set_pos(label_tagline, NYX_PX(50), NYX_PX(82));
 
 	static lv_style_t icons;
 	lv_style_copy(&icons, th->label.prim);
@@ -2037,15 +2142,15 @@ static void _create_tab_home(lv_theme_t *th, lv_obj_t *parent)
 	s_printf(btn_colored_text, "%s%s", text_color, " "SYMBOL_DOT"#");
 	lv_label_set_text(label_btn, btn_colored_text);
 	lv_btn_set_action(btn_launch, LV_BTN_ACTION_CLICK, _create_window_home_launch);
-	lv_obj_set_size(btn_launch, 256, 256);
-	lv_obj_set_pos(btn_launch, 50, 160);
+	lv_obj_set_size(btn_launch, NYX_PX(256), NYX_PX(256));
+	lv_obj_set_pos(btn_launch, NYX_PX(50), NYX_PX(160));
 	lv_btn_set_layout(btn_launch, LV_LAYOUT_OFF);
-	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -28);
+	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -NYX_PX(28));
 	lv_obj_t *label_btn2 = lv_label_create(btn_launch, NULL);
 	lv_label_set_recolor(label_btn2, true);
 	s_printf(btn_colored_text, "%s%s", text_color, " Launch#");
 	lv_label_set_text(label_btn2, btn_colored_text);
-	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, 174);
+	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, NYX_PX(174));
 
 	// More Configs button.
 	lv_obj_t *btn_more_cfg = lv_btn_create(parent, btn_launch);
@@ -2054,12 +2159,12 @@ static void _create_tab_home(lv_theme_t *th, lv_obj_t *parent)
 	lv_label_set_text(label_btn, btn_colored_text);
 	lv_btn_set_action(btn_more_cfg, LV_BTN_ACTION_CLICK, _create_window_home_launch);
 	lv_btn_set_layout(btn_more_cfg, LV_LAYOUT_OFF);
-	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -28);
+	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -NYX_PX(28));
 	label_btn2 = lv_label_create(btn_more_cfg, label_btn2);
 	s_printf(btn_colored_text, "%s%s", text_color, " More Configs#");
 	lv_label_set_text(label_btn2, btn_colored_text);
-	lv_obj_set_pos(btn_more_cfg, 341, 160);
-	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, 174);
+	lv_obj_set_pos(btn_more_cfg, NYX_PX(341), NYX_PX(160));
+	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, NYX_PX(174));
 
 	// Quick Launch button.
 	// lv_obj_t *btn_quick_launch = lv_btn_create(parent, NULL);
@@ -2088,18 +2193,18 @@ static void _create_tab_home(lv_theme_t *th, lv_obj_t *parent)
 	lv_label_set_text(label_btn, btn_colored_text);
 	lv_btn_set_action(btn_payloads, LV_BTN_ACTION_CLICK, _create_mbox_payloads);
 	lv_btn_set_layout(btn_payloads, LV_LAYOUT_OFF);
-	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -28);
+	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -NYX_PX(28));
 	label_btn2 = lv_label_create(btn_payloads, label_btn2);
 	s_printf(btn_colored_text, "%s%s", text_color, " Payloads#");
 	lv_label_set_text(label_btn2, btn_colored_text);
-	lv_obj_set_pos(btn_payloads, 632, 160);
-	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, 174);
+	lv_obj_set_pos(btn_payloads, NYX_PX(632), NYX_PX(160));
+	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, NYX_PX(174));
 
 	lv_obj_t *line_sep = lv_line_create(parent, NULL);
 	static const lv_point_t line_pp[] = { {0, 0}, {0, LV_DPI * 3} };
 	lv_line_set_points(line_sep, line_pp, 2);
 	lv_line_set_style(line_sep, th->line.decor);
-	lv_obj_align(line_sep, btn_payloads, LV_ALIGN_OUT_RIGHT_MID, 35, 0);
+	lv_obj_align(line_sep, btn_payloads, LV_ALIGN_OUT_RIGHT_MID, NYX_PX(35), 0);
 
 	// emuMMC manage button.
 	lv_obj_t *btn_emummc = lv_btn_create(parent, btn_launch);
@@ -2108,12 +2213,12 @@ static void _create_tab_home(lv_theme_t *th, lv_obj_t *parent)
 	lv_label_set_text(label_btn, btn_colored_text);
 	lv_btn_set_action(btn_emummc, LV_BTN_ACTION_CLICK, create_win_emummc_tools);
 	lv_btn_set_layout(btn_emummc, LV_LAYOUT_OFF);
-	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -28);
-	lv_obj_set_pos(btn_emummc, 959, 160);
+	lv_obj_align(label_btn, NULL, LV_ALIGN_CENTER, 0, -NYX_PX(28));
+	lv_obj_set_pos(btn_emummc, NYX_PX(959), NYX_PX(160));
 	label_btn2 = lv_label_create(btn_emummc, label_btn2);
 	s_printf(btn_colored_text, "%s%s", text_color, " emuMMC#");
 	lv_label_set_text(label_btn2, btn_colored_text);
-	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, 174);
+	lv_obj_align(label_btn2, NULL, LV_ALIGN_IN_TOP_MID, 0, NYX_PX(174));
 
 	// Create bottom right power buttons.
 	lv_obj_t *btn_reboot = lv_btn_create(parent, NULL);
@@ -2136,10 +2241,7 @@ static lv_res_t _save_options_action(lv_obj_t *btn)
 	lv_obj_t * mbox = lv_mbox_create(lv_scr_act(), NULL);
 	lv_mbox_set_recolor_text(mbox, true);
 
-	int res = 0;
-
-	if (!sd_mount())
-		res = create_config_entry();
+	int res = sd_mount() || create_config_entry();
 
 	if (!res)
 		lv_mbox_set_text(mbox, "#FF8000 hekate Configuration#\n\n#96FF00 The configuration was saved to sd card!#");
@@ -2148,7 +2250,7 @@ static lv_res_t _save_options_action(lv_obj_t *btn)
 	lv_mbox_add_btns(mbox, mbox_btn_map, NULL);
 	lv_obj_set_top(mbox, true);
 
-	nyx_options_clear_ini_changes_made();
+	if (!res) nyx_options_clear_ini_changes_made();
 
 	sd_unmount();
 
@@ -2410,7 +2512,7 @@ static void _nyx_main_menu(lv_theme_t * th)
 	// Add all tabs content.
 	char version[32];
 	char rel = (nyx_str->version >> 24) & 0xFF;
-	s_printf(version, "hekate %s%d.%d.%d%c%c",
+	s_printf(version, "hekate-ounce %s%d.%d.%d%c%c",
 			 rel ? "v" : "", nyx_str->version & 0xFF, (nyx_str->version >> 8) & 0xFF, (nyx_str->version >> 16) & 0xFF, rel > 'a' ? rel : 0,
 			 (nyx_str->info_ex.rsvd_flags & RSVD_FLAG_DRAM_8GB) ? '*' : 0);
 	lv_obj_t *tab_about = lv_tabview_add_tab(tv, version);
@@ -2462,12 +2564,13 @@ static void _nyx_main_menu(lv_theme_t * th)
 
 	lv_cont_set_style(line, &line_style);
 	lv_obj_set_size(line, LV_HOR_RES - LV_DPI * 3 / 5, 1);
-	lv_obj_set_pos(line, LV_DPI * 3 / 10, 63);
+	lv_tabview_ext_t *tabs = lv_obj_get_ext_attr(tv);
+	lv_obj_set_pos(line, LV_DPI * 3 / 10, lv_obj_get_height(tabs->btns) - 1);
 
 	lv_obj_set_top(line, true);
 
 	line = lv_cont_create(lv_layer_top(), line);
-	lv_obj_set_pos(line, LV_DPI * 3 / 10, 656);
+	lv_obj_set_pos(line, LV_DPI * 3 / 10, LV_VER_RES - LV_DPI * 9 / 14);
 	lv_obj_set_top(line, true);
 
 	// Option save button.
@@ -2544,6 +2647,9 @@ void nyx_load_and_run()
 	lv_obj_set_opa_scale(jc_drv_ctx.cursor, LV_OPA_TRANSP);
 	lv_obj_set_opa_scale_enable(jc_drv_ctx.cursor, true);
 
+#ifdef BOARD_TEGRA239
+	ounce_schedule_boot();
+#endif
 	// Check if sd card issues.
 	if (sd_get_mode() == SD_1BIT_HS25)
 	{

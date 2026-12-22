@@ -84,11 +84,12 @@ create_dir:
 
 	// Add filename.
 	strcat(path, "/");
-	strcat(path, filename); // Can be a null-terminator.
+	strcat(path, filename);
 
 	return emmc_sn;
 }
 
+#ifndef BOARD_TEGRA239
 // This is a safe and unused DRAM region for our payloads.
 #define RELOC_META_OFF      0x7C
 #define PATCHED_RELOC_SZ    0x94
@@ -109,6 +110,31 @@ static void _reloc_append(u32 payload_dst, u32 payload_src, u32 payload_size)
 	relocator->ep    = payload_dst;
 }
 
+#else
+void ounce_launch(const char *path)
+{
+	FIL f;
+	if (path && !f_open(&f, path, FA_READ))
+	{
+		UINT count = 0;
+		FSIZE_t size = f_size(&f);
+		void *entry = (void *)TEGRA239_PAYLOAD_LOAD_ADDR;
+		bool ok = size >= 4 && size <= TEGRA239_PAYLOAD_MAX_SIZE && !(size & 3) &&
+			!f_read(&f, entry, size, &count) && count == size;
+		f_close(&f);
+		if (ok)
+		{
+			asm volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+			((void (*)(void))entry)();
+			return;
+		}
+	}
+	lv_obj_t *win = nyx_create_standard_window("Launch", NULL);
+	lv_label_set_text(lv_label_create(win, NULL),
+		"Select a raw AArch64 payload up to 2 MiB.\nUse Stock for Mesosphere. T210 entries are unsupported.");
+}
+#endif
+
 lv_res_t launch_payload(lv_obj_t *list)
 {
 	const char *filename = lv_list_get_btn_text(list);
@@ -116,10 +142,18 @@ lv_res_t launch_payload(lv_obj_t *list)
 	if (!filename || !filename[0])
 		goto out;
 
-	char path[128];
+	char path[288];
 
+#ifdef BOARD_TEGRA239
+	if (strlen(filename) + sizeof("bootloader/payloads/") > sizeof(path))
+		return LV_RES_OK;
+#endif
 	strcpy(path,"bootloader/payloads/");
 	strcat(path, filename);
+#ifdef BOARD_TEGRA239
+	ounce_launch(path);
+	return LV_RES_OK;
+#else
 
 	if (sd_mount())
 		goto out;
@@ -155,6 +189,7 @@ lv_res_t launch_payload(lv_obj_t *list)
 	// Launch our payload.
 	void (*payload_ptr)() = (void *)EXT_PAYLOAD_ADDR;
 	(*payload_ptr)();
+#endif
 
 out:
 	sd_unmount();
@@ -321,9 +356,17 @@ enum {
 
 static void _show_errors(int sd_error)
 {
+#ifdef BOARD_TEGRA239
+	/* No exception storage page on the tegra239 machine. */
+	u32 excp_dummy = 0;
+	u32 *excp_enabled = &excp_dummy;
+	u32 *excp_type = &excp_dummy;
+	u32 *excp_lr = &excp_dummy;
+#else
 	u32 *excp_enabled = (u32 *)EXCP_EN_ADDR;
 	u32 *excp_type = (u32 *)EXCP_TYPE_ADDR;
 	u32 *excp_lr = (u32 *)EXCP_LR_ADDR;
+#endif
 
 	if (*excp_enabled == EXCP_MAGIC || sd_error)
 	{
@@ -441,6 +484,10 @@ void nyx_init_load_res()
 
 	// Load hekate/Nyx configuration.
 	_load_saved_configuration();
+#ifdef BOARD_TEGRA239
+	extern void ounce_report(u32 wait);
+	ounce_report(h_cfg.bootwait);
+#endif
 
 	// Load Nyx resources.
 	if (nyx_load_resources())

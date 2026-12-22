@@ -27,7 +27,7 @@
 
 typedef struct _dirlist_t
 {
-	char *name[DIR_MAX_ENTRIES];
+	char *name[DIR_MAX_ENTRIES + 1]; // Include the terminating NULL.
 	char  data[DIR_MAX_ENTRIES * 256];
 } dirlist_t;
 

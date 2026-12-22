@@ -224,6 +224,42 @@ void lv_vfill(const lv_area_t * cords_p, const lv_area_t * mask_p,
 #endif
 }
 
+#ifdef BOARD_TEGRA239
+/* Nyx supplies packed coverage masks, including the home screen symbols.
+ * Resample coverage before blending so glyph edges stay antialiased. */
+static uint8_t glyph_alpha(const uint8_t *row, unsigned x, unsigned bits)
+{
+    unsigned shift = 8 - bits - (x * bits % 8);
+    unsigned mask = (1U << bits) - 1;
+    return ((row[x * bits / 8] >> shift) & mask) * 255 / mask;
+}
+
+static const uint8_t *nyx_glyph(const uint8_t *src, unsigned w, unsigned h, unsigned bits)
+{
+    /* LVGL v5 draws synchronously, and both glyph dimensions are uint8_t. */
+    static uint8_t alpha[255 * 255];
+    unsigned width = lv_font_px(w), height = lv_font_px(h);
+    unsigned stride = (w * bits + 7) / 8;
+    for(unsigned y = 0; y < height; y++) {
+        unsigned v = ((2 * y + 1) * h * 128) / height;
+        v = v > 128 ? v - 128 : 0;
+        unsigned sy = v >> 8, fy = v & 255;
+        const uint8_t *top = src + sy * stride;
+        const uint8_t *bottom = sy + 1 < h ? top + stride : top;
+        for(unsigned x = 0; x < width; x++) {
+            unsigned u = ((2 * x + 1) * w * 128) / width;
+            u = u > 128 ? u - 128 : 0;
+            unsigned sx = u >> 8, fx = u & 255;
+            unsigned right = sx + 1 < w ? sx + 1 : sx;
+            unsigned a = glyph_alpha(top, sx, bits) * (256 - fx) + glyph_alpha(top, right, bits) * fx;
+            unsigned b = glyph_alpha(bottom, sx, bits) * (256 - fx) + glyph_alpha(bottom, right, bits) * fx;
+            alpha[y * width + x] = (a * (256 - fy) + b * fy + 32768) >> 16;
+        }
+    }
+    return alpha;
+}
+#endif
+
 /**
  * Draw a letter in the Virtual Display Buffer
  * @param pos_p left-top coordinate of the latter
@@ -254,7 +290,8 @@ void lv_vletter(const lv_point_t * pos_p, const lv_area_t * mask_p,
 
     lv_coord_t pos_x = pos_p->x;
     lv_coord_t pos_y = pos_p->y;
-    uint8_t letter_w = lv_font_get_real_width(font_p, letter);
+    uint8_t raw_w = lv_font_get_real_width(font_p, letter);
+    uint8_t letter_w = lv_font_px(raw_w);
     uint8_t letter_h = lv_font_get_height(font_p);
     uint8_t bpp = lv_font_get_bpp(font_p, letter);  /*Bit per pixel (1,2, 4 or 8)*/
     const uint8_t * bpp_opa_table;
@@ -294,6 +331,13 @@ void lv_vletter(const lv_point_t * pos_p, const lv_area_t * mask_p,
     /*If the letter is completely out of mask don't draw it */
     if(pos_x + letter_w < mask_p->x1 || pos_x > mask_p->x2 ||
             pos_y + letter_h < mask_p->y1 || pos_y > mask_p->y2) return;
+
+#ifdef BOARD_TEGRA239
+    if(!raw_w || !letter_h) return;
+    map_p = nyx_glyph(map_p, raw_w, font_p->h_px, bpp);
+    bpp = 8;
+    mask_init = 0xff;
+#endif
 
     lv_vdb_t * vdb_p = lv_vdb_get();
     if(!vdb_p) {

@@ -140,7 +140,7 @@ uint8_t lv_font_get_width(const lv_font_t * font_p, uint32_t letter)
             /*Glyph found*/
             uint8_t m = font_i->monospace;
             if(m) w = m;
-            return w;
+            return lv_font_px(w);
         }
 
         font_i = font_i->next_page;

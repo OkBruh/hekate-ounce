@@ -1762,9 +1762,15 @@ void create_tab_options(lv_theme_t *th, lv_obj_t *parent)
 
 	label_txt2 = lv_label_create(l_cont, NULL);
 	lv_label_set_recolor(label_txt2, true);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt2,
+		"Choose the delay before launching a trusted AArch64 payload.\n"
+		"Tap Cancel autoboot during the delay to stay in Nyx.\n");
+#else
 	lv_label_set_static_text(label_txt2,
 		"Set how long to show bootlogo when autoboot is enabled.\n"
 		"#C7EA46 You can press# #FF8000 VOL-# #C7EA46 during that time to enter hekate's menu.#\n");
+#endif
 	lv_obj_set_style(label_txt2, &hint_small_style);
 	lv_obj_align(label_txt2, label_txt, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 4);
 
@@ -1778,10 +1784,14 @@ void create_tab_options(lv_theme_t *th, lv_obj_t *parent)
 
 	label_txt2 = lv_label_create(sw_h2, NULL);
 	lv_label_set_recolor(label_txt2, true);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt2, "Game card firmware options are unavailable on Ounce.");
+#else
 	lv_label_set_static_text(label_txt2,
 		"It checks fuses and applies the patch automatically\n"
 		"if higher firmware. It is now a global config and set\n"
 		"at auto by default. (ON: Auto)\n\n\n");
+#endif
 	lv_obj_set_style(label_txt2, &hint_small_style);
 	lv_obj_align(label_txt2, btn2, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 12);
 
@@ -1794,9 +1804,13 @@ void create_tab_options(lv_theme_t *th, lv_obj_t *parent)
 	lv_obj_align(btn3, label_sep, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 0);
 
 	label_txt2 = lv_label_create(sw_h3, NULL);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt2, "HOS power management is unavailable on Ounce.");
+#else
 	lv_label_set_static_text(label_txt2,
 		"When Shutdown is used from HOS, the device wakes up after\n"
 		"15s. Enable this to automatically power off on the next\npayload injection.");
+#endif
 	lv_obj_set_style(label_txt2, &hint_small_style);
 	lv_obj_align(label_txt2, btn3, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 12);
 
@@ -1818,7 +1832,11 @@ void create_tab_options(lv_theme_t *th, lv_obj_t *parent)
 	lv_obj_align(slider, label_txt, LV_ALIGN_OUT_RIGHT_MID, LV_DPI * 20 / 15, 0);
 
 	label_txt2 = lv_label_create(sw_h3, NULL);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt2, "Adjust the brightness of the virtual display.\n\n");
+#else
 	lv_label_set_static_text(label_txt2, "Set backlight brightness.\n\n");
+#endif
 	lv_obj_set_style(label_txt2, &hint_small_style);
 	lv_obj_align(label_txt2, label_txt, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 4);
 
@@ -1832,9 +1850,13 @@ void create_tab_options(lv_theme_t *th, lv_obj_t *parent)
 
 	label_txt2 = lv_label_create(sw_h3, NULL);
 	lv_label_set_recolor(label_txt2, true);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt2, "Reboot-to-payload updates require HOS.");
+#else
 	lv_label_set_static_text(label_txt2,
 		"If #FF8000 FSS0# is used in the selected boot entry, the reboot 2 payload\n"
 		"binary will be checked and forced to be updated to hekate.\n\n\n\n");
+#endif
 	lv_obj_set_style(label_txt2, &hint_small_style);
 	lv_obj_align(label_txt2, btn4, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 12);
 

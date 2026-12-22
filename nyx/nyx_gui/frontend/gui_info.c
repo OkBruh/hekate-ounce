@@ -28,6 +28,25 @@
 
 #define SECTORS_TO_MIB_COEFF 11
 
+/* At 150 DPI the 18-line information labels need 844 pixels. */
+#ifdef BOARD_TEGRA239
+#define INFO_COLUMN_HEIGHT (LV_VER_RES - LV_DPI * 11 / 7)
+#else
+#define INFO_COLUMN_HEIGHT (LV_VER_RES - LV_DPI * 11 / 7 - 5)
+#endif
+
+#ifdef BOARD_TEGRA239
+extern u32 ounce_memory_profile(void);
+extern int ounce_charger_input(void);
+
+static void unavailable_button(lv_obj_t *win, const char *label)
+{
+	lv_obj_t *button = lv_win_add_btn(win, NULL, label, NULL);
+	lv_obj_set_click(button, false);
+	lv_obj_set_opa_scale(button, LV_OPA_40);
+	lv_obj_set_opa_scale_enable(button, true);
+}
+#else
 static const char base36[37] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 extern volatile nyx_storage_t *nyx_str;
@@ -377,6 +396,7 @@ out:
 
 	return LV_RES_OK;
 }
+#endif
 
 u32 wafer16nm[] =
 {
@@ -447,7 +467,11 @@ void _hw_info_wafer(int die_x, int die_y)
 		diameter = 26;
 	}
 
+#ifdef BOARD_TEGRA239
+	const u32 die_size = 3;
+#else
 	const u32 die_size = 2;
+#endif
 	const u32 die_side = die_size + 1;
 	const u32 die_line = die_side * diameter + 1;
 	const int align_off = (die_size - 2) * diameter;
@@ -470,7 +494,11 @@ void _hw_info_wafer(int die_x, int die_y)
 		for (int x = 0; x < diameter; x++)
 		{
 			bool in_wafer   = wafer_row & (1u << x);
+#ifdef BOARD_TEGRA239
+			bool die_found = false;
+#else
 			bool die_found  = x == die_x && die_y == y;
+#endif
 			u32  die_column = x * die_side;
 
 			// Paint street rows;
@@ -523,7 +551,11 @@ void _hw_info_wafer(int die_x, int die_y)
 
 	lv_obj_t *wafer_txt = lv_label_create(lv_scr_act(), NULL);
 	lv_label_set_style(wafer_txt, &monospace_text);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(wafer_txt, "Wafer N/A");
+#else
 	lv_label_set_static_text(wafer_txt, (die_x == -1) ? "Error" : "Wafer");
+#endif
 	lv_obj_align(wafer_txt, wafer_img, LV_ALIGN_OUT_BOTTOM_MID, 0, 0);
 	hw_info->wafer_txt = wafer_txt;
 }
@@ -549,11 +581,16 @@ static lv_res_t _create_window_hw_info_status(lv_obj_t *btn)
 	u32 uptime_s = get_tmr_s();
 
 	lv_obj_t *win = nyx_create_standard_window(SYMBOL_CHIP" HW & Fuses Info", _action_win_hw_info_status_close);
+#ifdef BOARD_TEGRA239
+	unavailable_button(win, SYMBOL_DOWNLOAD" Dump fuses");
+	unavailable_button(win, SYMBOL_INFO" CAL0 Info");
+#else
 	lv_win_add_btn(win, NULL, SYMBOL_DOWNLOAD" Dump fuses", _fuse_dump_window_action);
 	lv_win_add_btn(win, NULL, SYMBOL_INFO" CAL0 Info", _create_mbox_cal0);
+#endif
 
 	lv_obj_t *desc = lv_cont_create(win, NULL);
-	lv_obj_set_size(desc, LV_HOR_RES / 2 / 5 * 2, LV_VER_RES - (LV_DPI * 11 / 7) - 5);
+	lv_obj_set_size(desc, LV_HOR_RES / 2 / 5 * 2, INFO_COLUMN_HEIGHT);
 
 	lv_obj_t * lb_desc = lv_label_create(desc, NULL);
 	lv_label_set_long_mode(lb_desc, LV_LABEL_LONG_BREAK);
@@ -600,12 +637,32 @@ static lv_res_t _create_window_hw_info_status(lv_obj_t *btn)
 	lv_obj_set_width(lb_desc, lv_obj_get_width(desc));
 
 	lv_obj_t *val = lv_cont_create(win, NULL);
-	lv_obj_set_size(val, LV_HOR_RES / 7 * 2 + LV_DPI / 11, LV_VER_RES - (LV_DPI * 11 / 7) - 5);
+	lv_obj_set_size(val, LV_HOR_RES / 7 * 2 + LV_DPI / 11, INFO_COLUMN_HEIGHT);
 
 	lv_obj_t * lb_val = lv_label_create(val, lb_desc);
 
 	char *txt_buf = (char *)malloc(SZ_16K);
 
+#ifdef BOARD_TEGRA239
+	/* Keep Nyx's original rows. No key, factory or die identifiers are read. */
+	static const char *vendors[] = {"Custom", "Samsung", "Micron", "SK hynix"};
+	static const char *parts[] = {"N/A", "K3KL2L20DM-JGCT", "MT62F768M64D4EK-026", "H58GE6AK8BX107"};
+	static const char *rates[] = {"N/A", "3750 MHz", "3200 MHz (est.)", "4266 MHz (est.)"};
+	u32 profile = ounce_memory_profile();
+	u32 part = profile >> 8;
+	if (part >= 4) part = 0;
+	char capacity[24] = "N/A";
+	if (profile & 255) s_printf(capacity, "%d GiB", profile & 255);
+	/* A neutral grid, without a highlighted die or manufacturing data. */
+	_hw_info_wafer(0, 0);
+	s_printf(txt_buf,
+		"Tegra239 (Ounce)\nNintendo Switch 2\n%s\nN/A\n"
+		"N/A\nHidden\nHidden\nHidden\n\n"
+		"N/A\nN/A\nN/A\nN/A\nN/A\n\n"
+		"N/A\nN/A\nN/A\nN/A\n\n"
+		"N/A\nN/A\nHidden\nHidden\nHidden\nHidden\n\n"
+		"%dh %02dm %02ds", parts[part], uptime_s / 3600, (uptime_s / 60) % 60, uptime_s % 60);
+#else
 	// Decode fuses.
 	char *sku;
 	char dram_model[64];
@@ -871,6 +928,7 @@ static lv_res_t _create_window_hw_info_status(lv_obj_t *btn)
 		product_part, FUSE(FUSE_OPT_VENDOR_CODE), base36[fab], lot_bcd, fab, lot_dec,
 		FUSE(FUSE_OPT_WAFER_ID), die_x, die_y,
 		uptime_s / 3600, (uptime_s / 60) % 60, uptime_s % 60);
+#endif
 
 	lv_label_set_text(lb_val, txt_buf);
 
@@ -878,12 +936,24 @@ static lv_res_t _create_window_hw_info_status(lv_obj_t *btn)
 	lv_obj_align(val, desc, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
 
 	lv_obj_t *desc2 = lv_cont_create(win, NULL);
-	lv_obj_set_size(desc2, LV_HOR_RES / 2 / 5 * 4, LV_VER_RES - (LV_DPI * 11 / 7) - 5);
+	lv_obj_set_size(desc2, LV_HOR_RES / 2 / 5 * 4, INFO_COLUMN_HEIGHT);
 
 	lv_obj_t * lb_desc2 = lv_label_create(desc2, NULL);
 	lv_label_set_long_mode(lb_desc2, LV_LABEL_LONG_BREAK);
 	lv_label_set_recolor(lb_desc2, true);
 
+#ifdef BOARD_TEGRA239
+	s_printf(txt_buf,
+		"#00DDFF LPDDR5X SDRAM ##FF8000 (Module 0 | 1):#\n"
+		"#FF8000 Vendor:# %s\n#FF8000 Rev ID:# N/A\n"
+		"#FF8000 Density:# %s total\n#FF8000 Max clock:# %s\n\n"
+		"#00DDFF Display Panel:#\n#FF8000 Model:# QEMU ramfb\n"
+		"#FF8000 ID:# N/A\n#FF8000 Resolution:# %d x %d\n\n"
+		"#00DDFF Touch Panel:#\n#FF8000 Model:# T239 virtual input\n"
+		"#FF8000 ID:# N/A\n#FF8000 FTB ver:# N/A\n#FF8000 FW rev:# N/A\n\n"
+		"#FFDD00 RCM status unavailable#",
+		vendors[part], capacity, rates[part], LV_HOR_RES, LV_VER_RES);
+#else
 	// Prepare DRAM info.
 	emc_mr_data_t ram_vendor  = sdram_read_mrx(MR5_MAN_ID);
 	emc_mr_data_t ram_rev0    = sdram_read_mrx(MR6_REV_ID1);
@@ -1284,6 +1354,7 @@ static lv_res_t _create_window_hw_info_status(lv_obj_t *btn)
 		strcat(txt_buf, "\n\n#96FF00 This unit is exploitable#\n#96FF00 to the RCM bug!#");
 	else
 		strcat(txt_buf, "\n\n#FF8000 This unit is patched#\n#FF8000 to the RCM bug!#");
+#endif
 
 	lv_label_set_text(lb_desc2, txt_buf);
 
@@ -1295,6 +1366,7 @@ static lv_res_t _create_window_hw_info_status(lv_obj_t *btn)
 	return LV_RES_OK;
 }
 
+#ifndef BOARD_TEGRA239
 static char *ipatches_txt;
 static void _ipatch_process(u32 offset, u32 value)
 {
@@ -2387,11 +2459,17 @@ out_error:
 	return LV_RES_OK;
 }
 
+#endif
 static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 {
 	lv_obj_t *win = nyx_create_standard_window(SYMBOL_SD" microSD Card Info", NULL);
+#ifdef BOARD_TEGRA239
+	unavailable_button(win, SYMBOL_SD" Benchmark");
+	unavailable_button(win, SYMBOL_FILE_ALT" Vendor Registers");
+#else
 	lv_win_add_btn(win, NULL, SYMBOL_SD" Benchmark", _create_mbox_sd_bench);
 	lv_win_add_btn(win, NULL, SYMBOL_FILE_ALT" Vendor Registers", _create_mbox_sd_vendor_info);
+#endif
 
 	lv_obj_t *desc = lv_cont_create(win, NULL);
 	lv_obj_set_size(desc, LV_HOR_RES / 2 / 6 * 2, LV_VER_RES - (LV_DPI * 11 / 8) * 5 / 2);
@@ -2403,8 +2481,10 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 	lv_label_set_text(lb_desc, "#D4FF00 Please wait...#");
 	lv_obj_set_width(lb_desc, lv_obj_get_width(desc));
 
+#ifndef BOARD_TEGRA239
 	// Disable buttons.
 	nyx_window_toggle_buttons(win, true);
+#endif
 
 	manual_system_maintenance(true);
 
@@ -2433,6 +2513,9 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 	lv_obj_t * lb_val = lv_label_create(val, lb_desc);
 
 	char *txt_buf = (char *)malloc(SZ_16K);
+#ifdef BOARD_TEGRA239
+	strcpy(txt_buf, "\nN/A\nVirtual SD\nN/A\nN/A\nN/A\nHidden\nN/A\n\nN/A\nSemihosting");
+#else
 	s_printf(txt_buf, "#00DDFF v%d.00#\n", sd_storage_get_scr_sda_ver(&sd_storage));
 
 	// Identify manufacturer.
@@ -2591,6 +2674,7 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 		break;
 	}
 
+#endif
 	lv_label_set_text(lb_val, txt_buf);
 
 	lv_obj_set_width(lb_val, lv_obj_get_width(val));
@@ -2622,6 +2706,9 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 
 	lv_obj_t * lb_val2 = lv_label_create(val2, lb_desc);
 
+#ifdef BOARD_TEGRA239
+	strcpy(txt_buf, "\nN/A\n64 MiB\n131072\nN/A\nN/A\nN/A\nN/A\nN/A\nOff\nN/A");
+#else
 	char *wp_info;
 	switch (sd_storage.csd.write_protect)
 	{
@@ -2723,6 +2810,7 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 		wp_info,
 		sd_storage.cid.rsvd, sd_storage.scr.vendor);
 
+#endif
 	lv_label_set_text(lb_val2, txt_buf);
 
 	lv_obj_set_width(lb_val2, lv_obj_get_width(val2));
@@ -2777,6 +2865,9 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 	lv_obj_set_size(val4, LV_HOR_RES / 4, LV_VER_RES - (LV_DPI * 11 / 8) * 4);
 
 	lv_obj_t *lb_val4 = lv_label_create(val4, lb_desc);
+#ifdef BOARD_TEGRA239
+	strcpy(txt_buf, "\nN/A\nN/A\nN/A");
+#else
 	bench_sd_err_label = lb_val4;
 
 	u16 *sd_errors = sd_get_error_count();
@@ -2784,6 +2875,7 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 		sd_errors[SD_ERROR_INIT_FAIL], nyx_str->info.sd_errors[SD_ERROR_INIT_FAIL],
 		sd_errors[SD_ERROR_RW_FAIL],   nyx_str->info.sd_errors[SD_ERROR_RW_FAIL],
 		sd_errors[SD_ERROR_RW_RETRY],  nyx_str->info.sd_errors[SD_ERROR_RW_RETRY]);
+#endif
 
 	lv_label_set_text(lb_val4, txt_buf);
 
@@ -2804,11 +2896,16 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 	lv_obj_set_width(lb_desc3, lv_obj_get_width(desc3));
 
 	s_printf(txt_buf, "\n%s\n%d %s\n%d/%d MiB",
+#ifdef BOARD_TEGRA239
+		sd_fs.fs_type == FS_FAT16 ? "FAT16" : sd_fs.fs_type == FS_FAT32 ? "FAT32" :
+			sd_fs.fs_type == FS_EXFAT ? "exFAT" : "FAT12",
+#else
 		sd_fs.fs_type == FS_EXFAT ? ("exFAT  "SYMBOL_SHRK) : ("FAT32"),
+#endif
 		(sd_fs.csize > 1) ? (sd_fs.csize >> 1) : SD_BLOCKSIZE,
 		(sd_fs.csize > 1) ? "KiB" : "B",
 		(u32)(sd_fs.free_clst * sd_fs.csize >> SECTORS_TO_MIB_COEFF),
-		(u32)(sd_fs.n_fatent  * sd_fs.csize >> SECTORS_TO_MIB_COEFF));
+		(u32)((sd_fs.n_fatent - 2) * sd_fs.csize >> SECTORS_TO_MIB_COEFF));
 
 	lv_label_set_text(lb_val3, txt_buf);
 
@@ -2818,7 +2915,9 @@ static lv_res_t _create_window_sdcard_info_status(lv_obj_t *btn)
 	sd_unmount();
 
 failed:
+#ifndef BOARD_TEGRA239
 	nyx_window_toggle_buttons(win, false);
+#endif
 
 	return LV_RES_OK;
 }
@@ -2826,10 +2925,14 @@ failed:
 static lv_res_t _create_window_battery_status(lv_obj_t *btn)
 {
 	lv_obj_t *win = nyx_create_standard_window(SYMBOL_BATTERY_FULL" Battery Info", NULL);
+#ifdef BOARD_TEGRA239
+	unavailable_button(win, SYMBOL_DOWNLOAD" Dump Fuel Regs");
+#else
 	lv_win_add_btn(win, NULL, SYMBOL_DOWNLOAD" Dump Fuel Regs", _battery_dump_window_action);
+#endif
 
 	lv_obj_t *desc = lv_cont_create(win, NULL);
-	lv_obj_set_size(desc, LV_HOR_RES / 2 / 4 * 2, LV_VER_RES - (LV_DPI * 11 / 7) - 5);
+	lv_obj_set_size(desc, LV_HOR_RES / 2 / 4 * 2, INFO_COLUMN_HEIGHT);
 
 	lv_obj_t * lb_desc = lv_label_create(desc, NULL);
 	lv_label_set_long_mode(lb_desc, LV_LABEL_LONG_BREAK);
@@ -2907,6 +3010,9 @@ static lv_res_t _create_window_battery_status(lv_obj_t *btn)
 	else
 		strcpy(txt_buf, "\n#FF8000 "SYMBOL_WARNING" Error!#\n\n\n\n\n\n\n\n\n\n\n\n\n");
 
+#ifdef BOARD_TEGRA239
+	strcat(txt_buf, "N/A\n\nN/A");
+#else
 	// Main Pmic IC info.
 	value = i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CID4);
 	u32 main_pmic_version = i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_CID3) & 0xF;
@@ -2940,6 +3046,7 @@ static lv_res_t _create_window_battery_status(lv_obj_t *btn)
 			version, version == 5 ? "" : "#FF8000 "SYMBOL_WARNING"#");
 		break;
 	}
+#endif
 
 	lv_label_set_text(lb_val, txt_buf);
 
@@ -2947,7 +3054,7 @@ static lv_res_t _create_window_battery_status(lv_obj_t *btn)
 	lv_obj_align(val, desc, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
 
 	lv_obj_t *desc2 = lv_cont_create(win, NULL);
-	lv_obj_set_size(desc2, LV_HOR_RES / 2 / 7 * 4, LV_VER_RES - (LV_DPI * 11 / 7) - 5);
+	lv_obj_set_size(desc2, LV_HOR_RES / 2 / 7 * 4, INFO_COLUMN_HEIGHT);
 
 	lv_obj_t * lb_desc2 = lv_label_create(desc2, lb_desc);
 
@@ -2968,9 +3075,14 @@ static lv_res_t _create_window_battery_status(lv_obj_t *btn)
 	lv_obj_align(desc2, val, LV_ALIGN_OUT_RIGHT_MID, LV_DPI / 2, 0);
 
 	lv_obj_t *val2 = lv_cont_create(win, NULL);
-	lv_obj_set_size(val2, LV_HOR_RES / 2 / 3, LV_VER_RES - (LV_DPI * 11 / 7) - 5);
+	lv_obj_set_size(val2, LV_HOR_RES / 2 / 3, INFO_COLUMN_HEIGHT);
 
 	lv_obj_t * lb_val2 = lv_label_create(val2, lb_desc);
+#ifdef BOARD_TEGRA239
+	int input = ounce_charger_input();
+	s_printf(txt_buf, "MAX77986\nN/A\nN/A\nN/A\nN/A\n%s\nN/A\n\n\nN/A\nN/A\nN/A",
+		input < 0 ? "N/A" : input ? "Input attached" : "Battery only");
+#else
 	int iinlim = 0;
 
 	// Charger IC info.
@@ -3069,6 +3181,7 @@ static lv_res_t _create_window_battery_status(lv_obj_t *btn)
 	else
 		strcat(txt_buf, "#FF8000 "SYMBOL_WARNING" Error!#");
 
+#endif
 	lv_label_set_text(lb_val2, txt_buf);
 
 	lv_obj_set_width(lb_val2, lv_obj_get_width(val2));
@@ -3079,6 +3192,7 @@ static lv_res_t _create_window_battery_status(lv_obj_t *btn)
 	return LV_RES_OK;
 }
 
+#ifndef BOARD_TEGRA239
 static bool _lockpick_exists_check()
 {
 	#define LOCKPICK_MAGIC_OFFSET   0x118
@@ -3117,6 +3231,7 @@ out:
 
 	return found;
 }
+#endif
 
 void create_tab_info(lv_theme_t *th, lv_obj_t *parent)
 {
@@ -3162,13 +3277,20 @@ void create_tab_info(lv_theme_t *th, lv_obj_t *parent)
 	lv_btn_set_fit(btn, true, true);
 	lv_label_set_static_text(label_btn, SYMBOL_CHIP"  Bootrom");
 	lv_obj_align(btn, line_sep, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 4);
+#ifndef BOARD_TEGRA239
 	lv_btn_set_action(btn, LV_BTN_ACTION_CLICK, _create_window_bootrom_info_status);
 
 	// Create TSEC Keys button.
+#endif
 	lv_obj_t *btn2 = lv_btn_create(h1, btn);
 	label_btn = lv_label_create(btn2, NULL);
 	lv_label_set_static_text(label_btn, SYMBOL_KEY"  Lockpick");
 	lv_obj_align(btn2, btn, LV_ALIGN_OUT_RIGHT_TOP, LV_DPI * 11 / 15, 0);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn2, LV_BTN_STATE_INA);
+	lv_obj_t *label_txt2 = lv_label_create(h1, NULL);
+	lv_label_set_static_text(label_txt2, "BootROM and Lockpick are unavailable on Ounce.\n\n\n");
+#else
 	lv_btn_set_action(btn2, LV_BTN_ACTION_CLICK, _create_mbox_lockpick);
 
 	bool lockpick_found = _lockpick_exists_check();
@@ -3191,6 +3313,7 @@ void create_tab_info(lv_theme_t *th, lv_obj_t *parent)
 			"#FFDD00 bootloader/payloads/Lockpick_RCM.bin is missing or old!#\n");
 	}
 
+#endif
 	lv_obj_set_style(label_txt2, &hint_small_style);
 	lv_obj_align(label_txt2, btn, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 3);
 
@@ -3210,19 +3333,28 @@ void create_tab_info(lv_theme_t *th, lv_obj_t *parent)
 	lv_obj_align(btn3, line_sep, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 2);
 	lv_btn_set_action(btn3, LV_BTN_ACTION_CLICK, _create_window_hw_info_status);
 
+
 	// Create KFuses button.
 	lv_obj_t *btn4 = lv_btn_create(h1, btn);
 	label_btn = lv_label_create(btn4, NULL);
 	lv_label_set_static_text(label_btn, SYMBOL_SHUFFLE"  KFuses");
 	lv_obj_align(btn4, btn3, LV_ALIGN_OUT_RIGHT_TOP, LV_DPI * 46 / 100, 0);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn4, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn4, LV_BTN_ACTION_CLICK, _kfuse_dump_window_action);
+#endif
 
 	lv_obj_t *label_txt4 = lv_label_create(h1, NULL);
 	lv_label_set_recolor(label_txt4, true);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt4, "View Tegra239, DRAM, display and touch information.\nFuse contents are unavailable.");
+#else
 	lv_label_set_static_text(label_txt4,
 		"View and dump the cached #C7EA46 Fuses# and #C7EA46 KFuses#.\n"
 		"Fuses contain info about the SoC/SKU and KFuses HDCP keys.\n"
 		"You can also see info about #C7EA46 DRAM#, #C7EA46 Screen# and #C7EA46 Touch panel#.");
+#endif
 	lv_obj_set_style(label_txt4, &hint_small_style);
 	lv_obj_align(label_txt4, btn3, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 3);
 
@@ -3258,7 +3390,11 @@ void create_tab_info(lv_theme_t *th, lv_obj_t *parent)
 	lv_btn_set_fit(btn5, true, true);
 	lv_label_set_static_text(label_btn, SYMBOL_CHIP"  eMMC  ");
 	lv_obj_align(btn5, line_sep, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 2, LV_DPI / 4);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn5, LV_BTN_STATE_INA);
+#else
 	lv_btn_set_action(btn5, LV_BTN_ACTION_CLICK, _create_window_emmc_info_status);
+#endif
 
 	// Create microSD button.
 	lv_obj_t *btn6 = lv_btn_create(h2, btn);
@@ -3267,11 +3403,16 @@ void create_tab_info(lv_theme_t *th, lv_obj_t *parent)
 	lv_obj_align(btn6, btn5, LV_ALIGN_OUT_RIGHT_TOP, LV_DPI * 3 / 4, 0);
 	lv_btn_set_action(btn6, LV_BTN_ACTION_CLICK, _create_window_sdcard_info_status);
 
+
 	lv_obj_t *label_txt5 = lv_label_create(h2, NULL);
 	lv_label_set_recolor(label_txt5, true);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt5, "View the microSD filesystem and available space.\nInternal storage is unavailable.");
+#else
 	lv_label_set_static_text(label_txt5,
 		"View info about the eMMC or microSD and their partition list.\n"
 		"Additionally you can benchmark read speeds.");
+#endif
 	lv_obj_set_style(label_txt5, &hint_small_style);
 	lv_obj_align(label_txt5, btn5, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 3);
 
@@ -3292,11 +3433,19 @@ void create_tab_info(lv_theme_t *th, lv_obj_t *parent)
 	lv_obj_align(btn7, line_sep, LV_ALIGN_OUT_BOTTOM_LEFT, LV_DPI / 4, LV_DPI / 2);
 	lv_btn_set_action(btn7, LV_BTN_ACTION_CLICK, _create_window_battery_status);
 
+
 	lv_obj_t *label_txt6 = lv_label_create(h2, NULL);
 	lv_label_set_recolor(label_txt6, true);
+#ifdef BOARD_TEGRA239
+	lv_label_set_static_text(label_txt6, "View battery, fuel gauge and charger readings.");
+#else
 	lv_label_set_static_text(label_txt6,
 		"View battery and battery charger related info.\n"
 		"Additionally you can dump battery charger's registers.\n");
+#endif
 	lv_obj_set_style(label_txt6, &hint_small_style);
 	lv_obj_align(label_txt6, btn7, LV_ALIGN_OUT_BOTTOM_LEFT, 0, LV_DPI / 3);
+#ifdef BOARD_TEGRA239
+	lv_btn_set_state(btn, LV_BTN_STATE_INA);
+#endif
 }

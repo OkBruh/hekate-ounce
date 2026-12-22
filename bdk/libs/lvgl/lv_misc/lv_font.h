@@ -117,6 +117,17 @@ uint8_t lv_font_get_width(const lv_font_t * font_p, uint32_t letter);
  */
 uint8_t lv_font_get_real_width(const lv_font_t * font_p, uint32_t letter);
 
+/* Keep the font advance, line height and rendered mask on the same grid. */
+static inline uint8_t lv_font_px(uint8_t pixels)
+{
+#ifdef BOARD_TEGRA239
+    unsigned scaled = (pixels * 3U + 1U) / 2U;
+    return scaled > 255 ? 255 : scaled;
+#else
+    return pixels;
+#endif
+}
+
 /**
  * Get the height of a font
  * @param font_p pointer to a font
@@ -124,7 +135,7 @@ uint8_t lv_font_get_real_width(const lv_font_t * font_p, uint32_t letter);
  */
 static inline uint8_t lv_font_get_height(const lv_font_t * font_p)
 {
-    return font_p->h_px;
+    return lv_font_px(font_p->h_px);
 }
 
 /**
