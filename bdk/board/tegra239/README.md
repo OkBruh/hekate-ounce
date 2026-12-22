@@ -1,0 +1,120 @@
+# Tegra239 board config, stage 0
+
+This directory holds the structural board config for the slopemu tegra239 machine. It follows the ounceosphere tegra239 board shape, single level, with no nintendo/ claim. The ounceosphere board.mk is defines only and labels every machine constant a provisional placeholder. This stage does the same for Hekate.
+
+Stage 0 is headers and selection plumbing only. No toolchain exists on this box, and no AArch64 build rules are written here. Upstream Makefiles require DEVKITARM and use `-march=armv4t -mtune=arm7tdmi -mthumb`, so stage 1 writes A64 rules from scratch.
+
+Selection uses the existing Hekate mechanisms. The top Makefile passes feature defines through CUSTOMDEFINES, so `BOARD=tegra239` adds `-DBOARD_TEGRA239` there. BDK headers are included by path under bdk/, so `bdk/memory_map.h` includes `<board/tegra239/memory_map_t239.h>` when `BOARD_TEGRA239` is defined and keeps the upstream map in the other branch. There is no upstream BOARD list in this tree to extend. Empty BOARD is the upstream T210 build, unchanged.
+
+## Header audit
+
+Provenance labels used below are upstream Hekate value, our machine provisional, T234 crosscheck, and invented FAKE. A T234 crosscheck value is still provisional for Tegra239. It is a T234 register spelling used by our machine until an atlas source proves the Tegra239 value. Include guards are not listed.
+
+### board_t239.h
+
+| Define | Value | Provenance | Notes |
+|---|---|---|---|
+| TEGRA239_DRAM_BASE | 0x80000000 | our machine provisional | DRAM base in the slopemu tegra239 machine. Same value as upstream DRAM_START. |
+| TEGRA239_DRAM_SIZE | 0x20000000 | invented FAKE | 512MiB is a QEMU -m 512 stage floor and cap for stages 0 to 3. It is a test choice, not a hardware DRAM size. |
+| TEGRA239_UART_BASE | 0x03100000 | T234 crosscheck | PROVISIONAL T234-CROSSCHECK. L4T tegra234.dtsi serial@3100000 spells reg 0x03100000. Upstream Hekate UART_BASE 0x70006000 is the coincidentally X1 value. |
+| TEGRA239_UART_SIZE | 0x00010000 | T234 crosscheck | PROVISIONAL T234-CROSSCHECK. L4T UARTA reg size. |
+| TEGRA239_UART_REGSHIFT | 2 | upstream Hekate value | X1 carry. Matches the 4 byte stride in upstream uart_t and the serial_mm wiring. No L4T node spells the shift. |
+| TEGRA239_GIC_DIST_BASE | 0x0f400000 | T234 crosscheck | PROVISIONAL T234-CROSSCHECK. GICD base on the current machine. |
+| TEGRA239_GIC_DIST_SIZE | 0x00010000 | T234 crosscheck | PROVISIONAL T234-CROSSCHECK. L4T GICD size. |
+| TEGRA239_GIC_REDIST_BASE | 0x0f440000 | T234 crosscheck | PROVISIONAL T234-CROSSCHECK. GICR base on the current machine. |
+| TEGRA239_GIC_REDIST_SIZE | 0x00200000 | T234 crosscheck | PROVISIONAL T234-CROSSCHECK. L4T GICR window. The machine maps one 0x20000 frame per CPU inside it. |
+| TEGRA239_SDMMC4_BASE | 0x03460000 | our machine provisional | SDMMC4 window in the slopemu tegra239 machine. The current machine instantiates a generic SDHCI device here, IRQ unconnected. |
+| TEGRA239_SDMMC4_SIZE | 0x00020000 | T234 crosscheck | PROVISIONAL T234-CROSSCHECK. L4T mmc reg size. |
+| TEGRA239_TICK_FREQ_HZ | 19200000 | upstream Hekate value | Fallback only. Stage 1 reads CNTFRQ_EL0 instead of hardcoded 19.2MHz. The value is the X1 carry from hw_init.c SYSCTR0_CNTFID0. |
+| TEGRA239_HAS_IRAM | 0 | our machine provisional | No IRAM window at 0x40000000 in our machine. |
+| TEGRA239_HAS_BPMP | 0 | our machine provisional | No BPMP model in our machine. |
+| TEGRA239_HAS_DISPLAY | 0 | our machine provisional | No display controller register model yet. Stage 4 stays conditional on one. |
+| TEGRA239_HAS_GPIO | 0 | our machine provisional | No GPIO model in our machine. |
+| TEGRA239_HAS_I2C | 0 | our machine provisional | No I2C model in our machine. |
+| TEGRA239_HAS_SE | 0 | our machine provisional | No SE model usable for HOS key derivation in stages 0 to 3. |
+
+The HAS flags describe our machine today. They are not claims about what the Tegra239 chip contains.
+
+CPU count is not a board define. It comes from the QEMU `-smp` value and the machine, and stage 1 reads the live CPU state instead of a frozen count.
+
+### memory_map_t239.h
+
+| Define | Value | Provenance | Notes |
+|---|---|---|---|
+| TEGRA239_IPL_LOAD_ADDR | 0x80200000 | invented FAKE | Stage plan choice, DRAM_BASE plus 0x200000. Our machine has no IRAM window at 0x40000000, so QEMU stages load the IPL in DRAM. Stage 1 points the linker here. |
+| DRAM_START | TEGRA239_DRAM_BASE | upstream Hekate value | Upstream name kept for code that already uses it. The value comes from board_t239.h so the two headers cannot drift. |
+| TEGRA239_DRAM_END | DRAM_START + TEGRA239_DRAM_SIZE | our machine provisional | Computed top at the 512MiB floor, 0xA0000000. Every window in this variant must stay below it. |
+| IPL_HEAP_START | 0x82000000 | upstream Hekate value | Kept from upstream. It fits inside the 512MiB floor. |
+| IPL_HEAP_SZ | 0x08000000 | invented FAKE | 128M stage trim. Upstream claimed 256M at the same start. The smaller size fits the floor with headroom. |
+
+Payload load address is open. Upstream EXT_PAYLOAD_ADDR 0xC0000000 sits past the 0xA0000000 DRAM top at 512MiB, so stage 3 must choose a scratch window inside the trimmed map. No payload address is defined in stage 0. Upstream NYX_LOAD_ADDR 0x81000000 sits inside the 512MiB window from 0x80000000 to 0xA0000000. Only the later NYX storage and framebuffer windows sit past the top. The BIS, SDMMC DMA and USB windows also sit past the top. All of those windows stay out until their stages.
+
+## The 0x50040000 collision
+
+Upstream Hekate defines BPMP_CACHE_BASE as 0x50040000 in bdk/soc/t210.h. The old slopemu machine derived its GIC bases from the X1 PERIF base at that same address, 0x50040000. Enabling upstream bpmp.c cache or MMU code on this board would have written to the old GIC window.
+
+That collision is historical. The current machine moved the GIC to the T234 crosscheck bases, GICD at 0x0f400000 and GICR at 0x0f440000, and this header carries those bases. Our machine has no BPMP, so bpmp.c stays out of stage 1 and its entry points get stubs.
+
+## Carried to stage 1
+
+Stage 1 owns the A64 build and the first boot. From the recon plan, it still needs:
+
+- AArch64 Makefile rules written from scratch, since no devkitA64 rule exists upstream. The DEVKITARM check and armv4t flags stay untouched for upstream boards in stage 0.
+- bootloader/start_a64.S as the EL1 entry. It sets a stack in DRAM, clears BSS, keeps the MMU off or identity mapped, drops to EL1 if entry arrives at EL2, and branches to the stage 1 main. It replaces bootloader/start.S for this board only.
+- A linker rule that loads at TEGRA239_IPL_LOAD_ADDR in DRAM. Stage 0 only defines the address.
+- bootloader/main_t239.c, a trimmed descendant of ipl_main that calls hw init, inits the heap, prints the banner over UART and then halts or loops.
+- bdk/soc/hw_init_t239.c in place of hw_init.c for this board. It does UART and heap prerequisites only, and provides stubs for sdram_init, minerva_init, bpmp_mmu_enable, display_init, sd_mount returning an error, and the power calls the retained code references.
+- UART divisor work in bdk/soc/uart.c. clock_uart_use_src_div becomes a board no-op, and the hardcoded 408MHz divisor math gets a board path. QEMU serial_mm ignores baud, so this is correctness for later hardware, not for the first banner.
+- The timer backend swap in bdk/soc/timer.c to the generic timer, keeping the get_tmr_ms and usleep interface and reading CNTFRQ_EL0 at runtime.
+- The object list for the stage 1 subset only. Display, power, input, thermal, sec, fuse programming, sdram training, minerva, hos, l4t and emummc objects stay out.
+- Entry contract proof on the first smoke run. Where QEMU places the PC, at what EL, and whether -kernel or -device loader is the right mechanism are still open.
+
+Stage 2 and stage 3 items stay out of stage 1. Stage 2 needs the polled SDHCI backend that the current machine SDMMC4 window now supports. Stage 3 decides the payload scratch address and the payload entry ABI.
+
+## Stage 1, headless UART banner
+
+The stage 0 text above is the record for commit 51fa339. Stage 1 adds the first code on branch atlas/tegra239-stage1. It builds a small AArch64 IPL that prints one banner line on UARTA and then halts. No display, storage, menu or payload launch runs in this stage.
+
+Compile status is plain. This stage was written on a box with no devkitA64 installed. The commit was checked with a Makefile dry run and host preprocessing only. Treat the A64 compile and the QEMU boot as unverified until someone with a toolchain runs them.
+
+### Build
+
+The top Makefile sends BOARD=tegra239 to tegra239.mk before any upstream rule. Empty BOARD keeps the upstream ARM32 rules unchanged.
+
+```
+export DEVKITPRO=<path to>/devkitpro
+make BOARD=tegra239
+```
+
+tegra239.mk follows the ounceosphere arch shape. It defaults to $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc and includes $(DEVKITPRO)/devkitA64/base_rules when that file is present. No variable from base_rules is required. Set CROSS_COMPILE, A64_CC, A64_OBJCOPY or A64_LD to override any tool. A system aarch64-none-elf toolchain works through those overrides.
+
+Outputs are build/hekate_t239/hekate_t239.elf and output/hekate_t239.bin. Flags are -march=armv8-a -mtune=generic -nostdlib -ffreestanding, plus the upstream style section and gc options. bootloader/link_t239.ld loads at TEGRA239_IPL_LOAD_ADDR, 0x80200000 from memory_map_t239.h in this directory. The Makefile passes that value to the linker with a defsym and the header stays the source to copy from.
+
+### Object subset
+
+Included objects are start_a64, main_t239 and hw_init_t239. Their sources are bootloader/start_a64.S, bootloader/main_t239.c and bdk/soc/hw_init_t239.c. The header bdk/soc/hw_init_t239.h declares the stage 1 entry points.
+
+Excluded objects stay out by group. Display covers di, vic and the bootloader gfx objects. Power covers bq24193, max7762x, max77620-rtc and regulator drivers. Input covers joycon, touch, als and btn. Thermal covers fan and tmp451. Sec covers se and tsec. Hos covers hos, pkg1, pkg2, pkg3 and secmon_exo. L4t covers the l4t objects. Emummc covers emummc. Training covers sdram, minerva, mc and smmu. Upstream uart.c, timer.c, heap.c, clock.c, bpmp.c and ccplex.c also stay out of stage 1. Stage 1 uses small in-file replacements for UART sends and heap bumps instead, for the reasons below.
+
+### Entry, UART and heap
+
+bootloader/start_a64.S assumes EL2 or EL1 at entry. It reads CurrentEL at runtime. At EL2 it sets HCR_EL2.RW, sets SP_EL1 to the linker stack top, sets ELR_EL1 to the resume label, sets SPSR_EL1 to 0x3c5 for EL1h with DAIF masked, and returns with eret. At EL1 it goes straight to setup. EL3 and EL0 are not handled in stage 1. The stack sits in DRAM above BSS. The linker reserves 64KiB for it. That size is an invented FAKE stage choice. BSS clear uses __bss_start and __bss_end, aligned to 8 bytes at both ends in link_t239.ld. The entry preserves x0 and then calls main_t239.
+
+UART sends go to TEGRA239_UART_BASE, 0x03100000, labelled PROVISIONAL T234-CROSSCHECK in board_t239.h. THR sits at offset 0 and LSR at offset 0x14, which is index 5 shifted by TEGRA239_UART_REGSHIFT 2. Sends poll the LSR THRE bit only, with a bounded retry count. uart_t239_init writes no divisor latch, LCR or FIFO registers in stage 1. The comment in hw_init_t239.c states why. Divisor compute needs clock proof. A later stage replaces this stub once a UART input clock source is proven.
+
+Heap init is a 64KiB static arena in main_t239.c, aligned to 8 bytes, bump allocation only. Upstream heap.c stays out because heap_monitor() there calls gfx_printf().
+
+main_t239 calls hw_init_t239, inits the arena, allocates 16 bytes as a probe, prints the banner, then loops on wfe. hw_init_t239 calls four void stubs first. sdram_init_t239 stands in for upstream sdram_init. minerva_init_t239 stands in for upstream minerva_init. bpmp_init_t239 stands in for upstream bpmp_mmu_enable. display_init_t239 stands in for upstream display_init. Each stub carries a TODO comment with its reason. No other excluded subsystem gets a stub, because no retained stage 1 code references it.
+
+### Expected output
+
+Serial output is exactly one string, 15 bytes, "hekate: Hello!\n". The string comes from upstream bootloader/main.c line 1449, where ipl_main sends it to DEBUG_UART_PORT under an ifdef. Stage 1 sends the same bytes on UARTA with no CR added and no version text.
+
+### Open items
+
+- First real A64 compile with devkitA64 or an override toolchain. No compile claim exists for stage 1 yet.
+- First QEMU smoke run. Entry EL, PC placement and the -kernel versus loader choice still need proof. EL3 entry stays unhandled until that proof exists.
+- Smoke runs need a machine build whose UARTA wiring uses 0x03100000. Older machine binaries wired the old UART base. Check the binary before trusting a silent serial log.
+- UART divisor and clock proof. Stage 1 depends on QEMU serial_mm ignoring baud.
+- Timer backend. Stage 1 needs no timing calls. A later stage that needs delays must read CNTFRQ_EL0 instead of the upstream 19.2MHz assumption.
+- Upstream heap.c and uart.c return in a later stage once their gfx and clock dependencies have t239 replacements.
